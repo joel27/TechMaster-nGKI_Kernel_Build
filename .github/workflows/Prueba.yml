@@ -201,7 +201,7 @@ env:
   # Apagados: se crearon para el repo MIUI y no están probados sobre el repo HyperOS.
   REKERNEL_ENABLE: "false"
   DROIDSPACES_ENABLE: "false"
-  BASEBAND_GUARD_ENABLE: "false"
+  BASEBAND_GUARD_ENABLE: "true"
   BASEBAND_GUARD_BOOT: "false"
   FGETPRIORITY_ENABLE: "true"
   VPNHIDE_ENABLE: "true"
