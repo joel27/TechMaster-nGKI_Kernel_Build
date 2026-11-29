@@ -1,6 +1,6 @@
 diff -ruN a/fs/susfs.c b/fs/susfs.c
---- a/fs/susfs.c	2026-11-28 02:05:42.224822439 +0000
-+++ b/fs/susfs.c	2026-11-28 02:05:42.228243445 +0000
+--- a/fs/susfs.c	2026-11-29 03:14:20.872075518 +0000
++++ b/fs/susfs.c	2026-11-29 03:14:21.148132556 +0000
 @@ -26,11 +26,36 @@
  #include <linux/limits.h>
  #include <linux/rcupdate.h>
@@ -39,7 +39,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  
  extern bool susfs_is_current_ksu_domain(void);
  extern void setup_selinux(const char *domain, struct cred *cred);
-@@ -62,12 +87,12 @@
+@@ -62,12 +87,14 @@
  #define SUSFS_LOGE(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_err("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
  #define SUSFS_LOGI_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_info_ratelimited("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
  #define SUSFS_LOGE_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_err_ratelimited("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
@@ -47,13 +47,15 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  #else
  #define SUSFS_LOGI(fmt, ...) 
  #define SUSFS_LOGE(fmt, ...) 
++#define SUSFS_LOGI_RL(fmt, ...) 
++#define SUSFS_LOGE_RL(fmt, ...) 
  #endif
  
 +/* selinux hide */
  static DEFINE_MUTEX(susfs_mutex_lock_sus_type);
  static DEFINE_HASHTABLE(SUS_TYPE_HLIST, 10);
  
-@@ -203,7 +228,6 @@
+@@ -203,7 +230,6 @@
   * susfs_restore_creds() afterwards.
   * Returns the original credentials on success, NULL on failure.
   */
@@ -61,7 +63,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  static struct cred *susfs_switch_to_ksu_domain(void) {
  	struct cred *orig_cred = NULL;
  	struct cred *cred = NULL;
-@@ -244,7 +268,6 @@
+@@ -244,7 +270,6 @@
  
  	commit_creds(orig_cred);
  }
@@ -69,7 +71,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  
  /* sus_path */
  #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-@@ -253,6 +276,53 @@
+@@ -253,6 +278,53 @@
  static LIST_HEAD(LH_SUS_PATH_LOOP);
  const struct qstr susfs_fake_qstr_name = QSTR_INIT("..5.u.S", 7); // used to re-test the dcache lookup, make sure you don't have file named like this!!
  
@@ -123,7 +125,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  void susfs_add_sus_path(void __user **user_info) {
  	struct st_susfs_sus_path info = {0};
  	struct path path;
-@@ -292,6 +362,7 @@
+@@ -292,6 +364,7 @@
  		goto out_path_put_path;
  	}
  
@@ -131,7 +133,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  	set_bit(AS_FLAGS_SUS_PATH, &inode->i_state);
  	SUSFS_LOGI("flagged AS_FLAGS_SUS_PATH on pathname: '%s', ino: '%lu', inode->i_state: 0x%lx\n",
  				info.target_pathname, inode->i_ino, inode->i_state);
-@@ -369,6 +440,7 @@
+@@ -369,6 +442,7 @@
  				SUSFS_LOGI("re-flag AS_FLAGS_SUS_PATH on path '%s', fi->inode.i_ino: '%lu', fi->inode.i_state: 0x%lx\n",
  						cursor->target_pathname, fi->inode.i_ino, fi->inode.i_state);
  			} else {
@@ -139,7 +141,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  				set_bit(AS_FLAGS_SUS_PATH, &inode->i_state);
  				SUSFS_LOGI("re-flag AS_FLAGS_SUS_PATH on path '%s', inode->i_ino: '%lu', inode->i_state: 0x%lx\n",
  						cursor->target_pathname, inode->i_ino, inode->i_state);
-@@ -380,66 +452,491 @@
+@@ -380,66 +454,491 @@
  	revert_creds(saved);
  }
  
@@ -642,7 +644,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
 +	struct susfs_sus_path_uid_filter_bitmap *bitmap;
 +
 +	if (uid >= 90000)
-+		return true;
++		return false;
 +
 +	if (uid < SUSFS_UID_FILTER_MIN_UID ||
 +		uid > SUSFS_UID_FILTER_MAX_UID)
@@ -663,7 +665,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  int susfs_get_data_path(struct path *path) {
  	return kern_path("/data", LOOKUP_FOLLOW, path);
  }
-@@ -1406,14 +1903,9 @@
+@@ -1406,14 +1905,9 @@
   * to find out the existing uids. Only the uids within the app uid range
   * (10000 - 19999) are supported.
   */
@@ -679,7 +681,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  };
  
  static struct susfs_priority_uid_filter_bitmap __rcu *priority_uid_filter_bitmap;
-@@ -1494,7 +1986,7 @@
+@@ -1494,7 +1988,7 @@
  	}
  	buf[size] = '\0';
  
@@ -688,7 +690,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  	filp_close(fp, NULL);
  	if (ret != (int)size) {
  		vfree(buf);
-@@ -1540,8 +2032,8 @@
+@@ -1540,8 +2034,8 @@
  
  			vfree(buf);
  
@@ -699,7 +701,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  				return -EINVAL;
  
  			return 0;
-@@ -1589,16 +2081,16 @@
+@@ -1589,16 +2083,16 @@
  			return ret;
  		}
  
@@ -720,7 +722,7 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  		SUSFS_LOGI("app_name '%s', uid '%u' is now added to priority_uid_filter_bitmap\n", token, uid);
  	}
  
-@@ -1826,14 +2318,14 @@
+@@ -1826,14 +2320,14 @@
  
  	uid_t app_id = uid % 100000;
  
@@ -738,14 +740,58 @@ diff -ruN a/fs/susfs.c b/fs/susfs.c
  			//SUSFS_LOGI("uid '%u' is filtered\n", uid);
  			return true;
  		}
-@@ -2214,3 +2706,4 @@
+@@ -2085,8 +2579,9 @@
+  */
+ static SUSFS_DECL_FSNOTIFY_OPS(susfs_handle_sdcard_inode_event)
+ {
+-	if (!file_name || strlen((const char *)file_name) != 7 ||
+-	    memcmp(file_name, "Android", 7))
++	if (!file_name || !susfs_fname_arg(file_name) ||
++	    susfs_fname_len(file_name) != 7 ||
++	    memcmp(susfs_fname_arg(file_name), "Android", 7))
+ 		return 0;
+ 
+ 	if (test_and_set_bit(0, &sdcard_cleanup_scheduled))
+@@ -2098,21 +2593,24 @@
+ 	return 0;
+ }
+ 
++static void __maybe_unused m_free(struct fsnotify_mark *m)
++{
++	if (m) {
++		kfree(m);
++	}
++}
++
+ static const struct fsnotify_ops fsnotify_ops = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+ 	.handle_inode_event = susfs_handle_sdcard_inode_event,
+ #else
+ 	.handle_event = susfs_handle_sdcard_inode_event,
+ #endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++	.free_mark = m_free,
++#endif
+ };
+ 
+-static void __maybe_unused m_free(struct fsnotify_mark *m)
+-{
+-	if (m) {
+-		kfree(m);
+-	}
+-}
+-
+ static int add_mark_on_inode(struct inode *inode, u32 mask,
+ 								struct fsnotify_mark **out)
+ {
+@@ -2214,3 +2712,4 @@
  
  /* No module exit is needed becuase it should never be a loadable kernel module */
  //void __init susfs_exit(void)
 +
 diff -ruN a/include/linux/susfs.h b/include/linux/susfs.h
---- a/include/linux/susfs.h	2026-11-28 02:05:42.226024485 +0000
-+++ b/include/linux/susfs.h	2026-11-28 02:05:42.229508341 +0000
+--- a/include/linux/susfs.h	2026-11-29 03:14:21.032075527 +0000
++++ b/include/linux/susfs.h	2026-11-29 03:14:21.150348245 +0000
 @@ -16,12 +16,6 @@
  #define SUSFS_VARIANT "GKI"
  #endif
@@ -807,8 +853,8 @@ diff -ruN a/include/linux/susfs.h b/include/linux/susfs.h
  
  /* sus_mount */
 diff -ruN a/include/linux/susfs_def.h b/include/linux/susfs_def.h
---- a/include/linux/susfs_def.h	2026-11-28 02:05:42.227145362 +0000
-+++ b/include/linux/susfs_def.h	2026-11-28 02:05:42.229699915 +0000
+--- a/include/linux/susfs_def.h	2026-11-29 03:14:21.144075534 +0000
++++ b/include/linux/susfs_def.h	2026-11-29 03:14:21.150613326 +0000
 @@ -2,6 +2,7 @@
  #define KSU_SUSFS_DEF_H
  
@@ -872,3 +918,12 @@ diff -ruN a/include/linux/susfs_def.h b/include/linux/susfs_def.h
  static inline bool susfs_starts_with(const char *str, const char *prefix) {
      while (*prefix) {
          if (*str++ != *prefix++)
+@@ -136,7 +138,7 @@
+ #define susfs_fname_arg(f) ((f)->name)
+ #else
+ typedef const unsigned char *susfs_fname_t;
+-#define susfs_fname_len(f) (strlen(f))
++#define susfs_fname_len(f) (strlen((const char *)(f)))
+ #define susfs_fname_arg(f) (f)
+ #endif
+ 
