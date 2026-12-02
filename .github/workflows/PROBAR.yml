@@ -1,5 +1,5 @@
 # =====================================================================
-#  Xiaomi MI11-U/P (star/mars) — HyperOS · workflow PRUEBA
+#  Xiaomi 11U (star) — HyperOS · workflow HÍBRIDO
 #  Repo: joel27/android_kernel_xiaomi_sm8350-hyperos (HyperOS 1-4 · A14-17)
 #
 #  Estilo Xiaomi 11 : bloque env declarativo, workflow_call + workflow_dispatch,
@@ -14,7 +14,7 @@
 #  hooks que el repo HyperOS ya trae, y "Set KernelSU" instala otro. El kernel se baja
 #  con actions/checkout (rama, tag o commit) en device_kernel, con sus submódulos.
 # =====================================================================
-name: MI 11U — HyperOS (PRUEBA)
+name: MI 11U — HyperOS2-4 (PRUEBA)
 run-name: "11U HyperOS · ${{ inputs.root_mode }} · ${{ inputs.kernel_ref }} · ${{ inputs.defconfig }}"
 
 on:
@@ -44,14 +44,6 @@ on:
         description: "Mover KernelSU (BakaSU) al último commit de su rama principal (si no, el commit fijado)"
         type: boolean
         default: true
-      ksu_ref:
-        description: "Commit, tag o rama exacta de KernelSU (BakaSU) a compilar; si se rellena, manda sobre ksu_latest"
-        type: string
-        default: ""
-      susfs_update:
-        description: "Aplicar al kernel los parches Patches/hos4-susfs/*.patch (SUSFS con filtro UID de sus_path + quitar ganchos viejos de SELinux hide)"
-        type: boolean
-        default: false
       nomount:
         description: "Integrar NoMount (setup.sh de maxsteeel/nomount)"
         type: boolean
@@ -98,14 +90,6 @@ on:
         description: "Mover KernelSU (BakaSU) al último commit de su rama principal (si no, el commit fijado)"
         type: boolean
         default: true
-      ksu_ref:
-        description: "Commit, tag o rama exacta de KernelSU (BakaSU) a compilar; si se rellena, manda sobre ksu_latest"
-        type: string
-        default: ""
-      susfs_update:
-        description: "Aplicar al kernel los parches Patches/hos4-susfs/*.patch (SUSFS con filtro UID de sus_path + quitar ganchos viejos de SELinux hide)"
-        type: boolean
-        default: false
       nomount:
         description: "Integrar NoMount (setup.sh de maxsteeel/nomount)"
         type: boolean
@@ -145,7 +129,6 @@ env:
   BUILD_OTHER_CONFIG: "${{ inputs.merge_qgki }}"
   LITE_BUILD: "${{ inputs.lite_build }}"
   KSU_LATEST: "${{ inputs.ksu_latest }}"
-  KSU_REF: "${{ inputs.ksu_ref }}"
   NOMOUNT_ENABLE: "${{ inputs.nomount }}"
   NOMOUNT_REF: "${{ inputs.nomount_ref }}"
   NOMOUNT_REQUIRED: "${{ inputs.nomount_required }}"
@@ -436,11 +419,7 @@ jobs:
               # Historial completo y tags SIEMPRE: BakaSU calcula su versión con git (tag + nº de commits).
               git -C "$KSU_TOP" fetch --unshallow --tags origin 2>/dev/null || git -C "$KSU_TOP" fetch --tags origin
               echo "versión por git describe: $(git -C "$KSU_TOP" describe --tags 2>/dev/null || echo n/d)"
-              if [ -n "$KSU_REF" ]; then
-                git -C "$KSU_TOP" checkout -q "$KSU_REF"
-                new=$(git -C "$KSU_TOP" rev-parse --short=8 HEAD)
-                echo "KernelSU fijado con ksu_ref=$KSU_REF: $old -> $new"
-              elif [ "$KSU_LATEST" = "true" ]; then
+              if [ "$KSU_LATEST" = "true" ]; then
                 git -C "$KSU_TOP" fetch origin HEAD
                 git -C "$KSU_TOP" checkout -q FETCH_HEAD
                 new=$(git -C "$KSU_TOP" rev-parse --short=8 HEAD)
@@ -516,29 +495,6 @@ jobs:
               echo "NOMOUNT_APPLIED=true" >> "$GITHUB_ENV"
             fi
           } 2>&1 | tee -a "$LOG_DIR/nomount.log"
-
-      # Parches de este repo (Patches/hos4-susfs/) que ponen el SUSFS del kernel al día con el BakaSU nuevo.
-      # Va DESPUÉS de verificar NoMount: el rollback de NoMount podría deshacerlo si fuera antes.
-      - name: 🧩 Actualizar SUSFS del kernel (sus_path uid filter + SELinux hide)
-        id: susfs_update
-        if: ${{ inputs.susfs_update }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          P="$GITHUB_WORKSPACE/Patches/hos4-susfs"
-          for f in susfs-update.patch selinux-hide.patch; do
-            [ -f "$P/$f" ] || { echo "::error::Falta Patches/hos4-susfs/$f en el repo"; exit 1; }
-            # Si el kernel ya trae ese parche (aplicado a mano en su repo), se omite en vez de fallar
-            if git apply --check --reverse --whitespace=nowarn "$P/$f" 2>/dev/null; then
-              echo "[=] $f ya está aplicado en este kernel: se omite"
-              continue
-            fi
-            git apply --check --whitespace=nowarn "$P/$f" || { echo "::error::$f no aplica limpio sobre este kernel (¿cambió el repo del kernel o está aplicado a medias?)"; exit 1; }
-            git apply --whitespace=nowarn "$P/$f"
-            echo "[+] aplicado $f"
-          done
-          git status --short | head -n 20
 
       # ── Parches opcionales del estilo Xiaomi 11: solo corren si su bandera está en "true" ──
       - name: 🧰 Patch Kernel of Re:Kernel
@@ -1076,7 +1032,6 @@ jobs:
           O_KSU: ${{ steps.ksu.outcome }}
           O_NOMOUNT: ${{ steps.nomount.outcome }}
           O_NMCHECK: ${{ steps.nomount_check.outcome }}
-          O_SUSFSUPD: ${{ steps.susfs_update.outcome }}
           O_REKERNEL: ${{ steps.rekernel.outcome }}
           O_DROID: ${{ steps.droid.outcome }}
           O_BASEBAND: ${{ steps.baseband.outcome }}
@@ -1134,7 +1089,7 @@ jobs:
             echo
             echo "--- Resultado por paso ---"
             culprit=""
-            for s in CHECKOUT ENV READY KVARS TOOLCHAIN SUBMODS KSU NOMOUNT NMCHECK SUSFSUPD REKERNEL DROID BASEBAND FGETPRIORITY VPNHIDE STOCK PREP CONFIG SELINUX HEADERS VERSION BUILD PACK UPLOAD; do
+            for s in CHECKOUT ENV READY KVARS TOOLCHAIN SUBMODS KSU NOMOUNT NMCHECK REKERNEL DROID BASEBAND FGETPRIORITY VPNHIDE STOCK PREP CONFIG SELINUX HEADERS VERSION BUILD PACK UPLOAD; do
               v="O_$s"
               printf '%-11s %s\n' "$s" "${!v}"
               if [ -z "$culprit" ] && [ "${!v}" = "failure" ]; then culprit="$s"; fi
