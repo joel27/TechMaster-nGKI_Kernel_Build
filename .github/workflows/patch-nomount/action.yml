@@ -9,15 +9,14 @@ runs:
         run: |
           cd "$GITHUB_WORKSPACE/device_kernel/"
 
-          # Pin NoMount to a fixed tag/commit so upstream changes can't break the build.
-          # It can be overridden from the workflow with: env: NOMOUNT_REF
-          NM_REF="${NOMOUNT_REF:-42d15fd}"
+          # Always use the latest commit on dev unless overridden via env: NOMOUNT_REF
+          NM_REF="${NOMOUNT_REF:-dev}"
 
           # Remember existing reject files so only the new ones are reported
           find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print \
             | LC_ALL=C sort > "$RUNNER_TEMP/rej-before.txt"
 
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh " \
+          curl -fsSL --retry 3 "https://githubusercontent.com" \
             -o "$RUNNER_TEMP/nomount-setup.sh"
           bash "$RUNNER_TEMP/nomount-setup.sh" "$NM_REF"
 
