@@ -16,7 +16,7 @@ runs:
           find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print \
             | LC_ALL=C sort > "$RUNNER_TEMP/rej-before.txt"
 
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh " \
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh" \
             -o "$RUNNER_TEMP/nomount-setup.sh"
           bash "$RUNNER_TEMP/nomount-setup.sh" "$NM_REF"
 
