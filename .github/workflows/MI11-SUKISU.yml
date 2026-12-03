@@ -158,19 +158,17 @@ jobs:
         id: stock
         uses: ./.github/workflows/patch-stock-config
         
-      - name: Fix broken SUSFS hunks on fdinfo and kallsyms
+      - name: Clean rejected hunks and restore broken files
         shell: bash
         run: |
           cd "$GITHUB_WORKSPACE/device_kernel"
-          for f in fs/notify/fdinfo.c.rej kernel/kallsyms.c.rej; do
-            if [ -f "$f" ]; then
-              echo "=== $f ==="
-              cat "$f"
-            fi
-          done
-          git checkout -- fs/notify/fdinfo.c kernel/kallsyms.c
-          rm -f fs/notify/fdinfo.c.rej kernel/kallsyms.c.rej
-       
+          if [ -f "fs/proc/task_mmu.c.rej" ]; then
+            echo "=== fs/proc/task_mmu.c.rej ==="
+            cat "fs/proc/task_mmu.c.rej"
+          fi
+          git checkout -- fs/notify/fdinfo.c kernel/kallsyms.c fs/proc/task_mmu.c
+          find . -name '*.rej' -not -path './out/*' -delete
+
       - name: 🚀 Build Process
         id: build
         uses: ./.github/workflows/build-process
