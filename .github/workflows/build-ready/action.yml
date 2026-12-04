@@ -159,6 +159,17 @@ runs:
                     KERNELSU_BRANCH="legacy"
                 fi
 
+                elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "technext" ]]; then
+                KERNELSU_AUTHOR="KernelSU-Next"
+                KERNELSU_NAME="KernelSU-Next"
+                KERNELSU_ORIGIN_BRANCH="dev"
+                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
+                    echo "[+] ${{ env.KERNELSU_AUTO_FORK }} with SUSFS enabled on dev branch"
+                    KERNELSU_BRANCH="dev"
+                else
+                    KERNELSU_BRANCH="dev"
+                fi
+
             elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "bakasu" ]]; then
                 KERNELSU_AUTHOR="joel27"
                 KERNELSU_NAME="BakaSU"
