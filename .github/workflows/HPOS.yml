@@ -396,51 +396,51 @@ jobs:
           if ! grep -q 'bool ksu_selinux_hide_enabled' "$SVC"; then
             cat >> "$SVC" <<'KSU_SVCCOMPAT_EOF'
 
- /* ksu vendor selinux_hide compat vendor selinuxfs.c/hooks.c BakaSU 
- * SukiSU builtin 5.4 >=5.10 
- * fake_state sus_type perl 
- * extern include cache.h __read_mostly 
+          /* ksu vendor selinux_hide compat vendor selinuxfs.c/hooks.c BakaSU 
+          * SukiSU builtin 5.4 >=5.10 
+          * fake_state sus_type perl 
+          * extern include cache.h __read_mostly 
            * jump_label.h（DEFINE_STATIC_KEY_FALSE）、mm.h（alloc_page/page_address）；
- * mutex.h bool/NULL 
- * enabled/running false = 
- * late_initcall fake_status true vendor my_write_access
- * / my_write_context / my_setprocattr / my_sel_open_handle_status app uid
- * >=10000 susfs uid<10000 sus_type
- * /access /context -EINVAL avd */
+          * mutex.h bool/NULL 
+          * enabled/running false = 
+          * late_initcall fake_status true vendor my_write_access
+          * / my_write_context / my_setprocattr / my_sel_open_handle_status app uid
+          * >=10000 susfs uid<10000 sus_type
+          * /access /context -EINVAL avd */
 
- /* enabled my_sel_open_handle_status uid>=10000 fake_status 
- * running my_write_access / my_write_context / my_setprocattr
- * susfs uid>=10000 false 
- * late_initcall fake_status true 
- * */
+          /* enabled my_sel_open_handle_status uid>=10000 fake_status 
+          * running my_write_access / my_write_context / my_setprocattr
+          * susfs uid>=10000 false 
+          * late_initcall fake_status true 
+          * */
           bool ksu_selinux_hide_enabled __read_mostly = false;
           bool ksu_selinux_hide_running __read_mostly = false;
 
- /* vendor: extern struct static_key_false ...; selinuxfs.c:262 
- * !fake_status */
+          /* vendor: extern struct static_key_false ...; selinuxfs.c:262 
+          * !fake_status */
           DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
 
- /* BakaSU: __maybe_static struct page *fake_status = NULL */
+          /* BakaSU: __maybe_static struct page *fake_status = NULL */
           struct page *fake_status = NULL;
 
- /* BakaSU vendor extern struct mutex * vendor 
- * lock/unlock fake_status */
+          /* BakaSU vendor extern struct mutex * vendor 
+          * lock/unlock fake_status */
           struct mutex *ksu_selinux_status_lock = NULL;
 
- /* stock my_sel_open_handle_status app uid 
- * slim5 KernelSU PR #3647 + 4.6.x 
- * <6.10 5.4 stock status 
- * {sequence=0, policyload=0} update
- * page==NULL stock reload slim2-4 
- * {sequence=2, policyload=1} 6.10+ 
- * "sequence/policyload unexpected" 
- * version/deny_unknown stock 5.4 
- * 5.4 selinux_kernel_status_page() status_lock
- * ss/status.c:47 → →
- * late_initcall → init → bootloop
- * late_initcall vendor 
- * selinuxfs.c:263 
- * */
+          /* stock my_sel_open_handle_status app uid 
+          * slim5 KernelSU PR #3647 + 4.6.x 
+          * <6.10 5.4 stock status 
+          * {sequence=0, policyload=0} update
+          * page==NULL stock reload slim2-4 
+          * {sequence=2, policyload=1} 6.10+ 
+          * "sequence/policyload unexpected" 
+          * version/deny_unknown stock 5.4 
+          * 5.4 selinux_kernel_status_page() status_lock
+          * ss/status.c:47 → →
+          * late_initcall → init → bootloop
+          * late_initcall vendor 
+          * selinuxfs.c:263 
+          * */
           void initialize_fake_status(void)
           {
           struct selinux_kernel_status *fake, *real = NULL;
@@ -461,7 +461,7 @@ jobs:
           }
           fake = page_address(new_page);
           fake->version = real ? real->version : SELINUX_KERNEL_STATUS_VERSION;
- /* stock 5.4 {sequence=0, policyload=0} <6.10 */
+          /* stock 5.4 {sequence=0, policyload=0} <6.10 */
           fake->sequence = 0;
           fake->enforcing = 1;
           fake->policyload = 0;
@@ -471,9 +471,9 @@ jobs:
           pr_debug("selinux: status page installed\n");
           }
 
- /* enabled/running 
- * no-op open 
- * */
+          /* enabled/running 
+          * no-op open 
+          * */
           static int __init bakasu_fake_status_init(void)
           {
           static_key_enable(&fake_status_initialize_key.key);
@@ -489,14 +489,14 @@ jobs:
           }
           late_initcall(bakasu_fake_status_init);
 
- /* slim5 stock 5.4 {sequence=0, policyload=0} 
- * slim4 seqno=0 policyload=1 KSU 5 
- * reset_avc_cache(0) sequence 16 1/1 
- * <6.10 stock stock {0,0} 
- * late_initcall selinux_kernel_status_page()
- * status_lock 
- * 
- * setenforce / reload stock */
+          /* slim5 stock 5.4 {sequence=0, policyload=0} 
+          * slim4 seqno=0 policyload=1 KSU 5 
+          * reset_avc_cache(0) sequence 16 1/1 
+          * <6.10 stock stock {0,0} 
+          * late_initcall selinux_kernel_status_page()
+          * status_lock 
+          * 
+          * setenforce / reload stock */
           static int __init ksu_real_status_normalize(void)
           {
           struct selinux_kernel_status *st;
@@ -533,7 +533,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim46 statx kernelsu detected manual hook =="
+          echo "== slim46 statx kernelsu detected manual hook =="
           ST="fs/stat.c"
           test -f "$ST" || { echo "::error::fs/stat.c not found"; exit 1; }
           python3 - "$ST" <<'SLIM45STATX_EOF'
@@ -619,7 +619,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim22 reboot + uid =="
+          echo "== slim22 reboot + uid =="
           DIS="SukiSU_src/kernel/supercall/dispatch.c"
           test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
           LOG_PROBE="${{ inputs.probe_log || 'false' }}"
@@ -665,7 +665,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== 6.6-dev sus_type/avd vendor 5.4 =="
+          echo "== 6.6-dev sus_type/avd vendor 5.4 =="
           if ! grep -q 'susfs_is_sus_type_rcu' fs/susfs.c; then
             echo "-- backporting sus_type/avd hiding into vendor 5.4 susfs"
             cat >> fs/susfs.c <<'SUSTYPE_EOF'
@@ -1035,11 +1035,11 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim55 reboot supercall oracle detected ==="
+          echo "== slim55 reboot supercall oracle detected ==="
           DIS="SukiSU_src/kernel/supercall/dispatch.c"
           test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
           if grep -q 'bakasu anti-detect' "$DIS"; then
- echo "-- reboot_gate=true Integrate slim55 "
+          echo "-- reboot_gate=true Integrate slim55 "
             grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$DIS" \
               || { echo "::error::reboot gate authorization check missing"; exit 1; }
             [ "$(grep -c 'return ksu_supercall_reboot_handler(arg);' "$DIS")" = "1" ] \
@@ -1087,7 +1087,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim54 avc oracle policydb KSU type root =="
+          echo "== slim54 avc oracle policydb KSU type root =="
           SVC="security/selinux/ss/services.c"
           test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
           python3 - "$SVC" <<'SLIM54ORACLE_EOF'
@@ -1157,7 +1157,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim57 slim56 string_to_context_struct su ==="
+          echo "== slim57 slim56 string_to_context_struct su ==="
           SVC="security/selinux/ss/services.c"
           test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
           python3 - "$SVC" <<'SLIM57REVERT_EOF'
@@ -1214,7 +1214,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim59 avc oracle uid =uid0 app_zygote + su deny + create/relabel/member/validatetrans =="
+          echo "== slim59 avc oracle uid =uid0 app_zygote + su deny + create/relabel/member/validatetrans =="
           SF="security/selinux/selinuxfs.c"
           test -f "$SF" || { echo "::error::selinuxfs.c not found"; exit 1; }
           python3 - "$SF" <<'SLIM57SEAL_EOF'
@@ -1558,7 +1558,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim5 status stock 5.4 {sequence=0, policyload=0} =="
+          echo "== slim5 status stock 5.4 {sequence=0, policyload=0} =="
           STATUS_C=security/selinux/ss/status.c
           test -f "$STATUS_C" || { echo "::error::$STATUS_C not found"; exit 1; }
           if grep -q 'selinux: policyload seqno=0 ignored' "$STATUS_C"; then
@@ -1573,7 +1573,7 @@ jobs:
           i = s.index(key)
           j = s.index(lock, i)
           end = j + len(lock)
- s = s[:end] + '\n\t/* slim5: seqno==0 KSU reset_avc_cache(0) stock \n\t * stock sequence */\n\tif (!seqno) {\n\t\tpr_debug("selinux: policyload seqno=0 ignored\\n");\n\t\tmutex_unlock(&state->ss->status_lock);\n\t\treturn;\n\t}\n\tpr_debug("selinux: policyload seqno=%d page=%p", seqno,\n\t\t state->ss->status_page);' + s[end:]
+          s = s[:end] + '\n\t/* slim5: seqno==0 KSU reset_avc_cache(0) stock \n\t * stock sequence */\n\tif (!seqno) {\n\t\tpr_debug("selinux: policyload seqno=0 ignored\\n");\n\t\tmutex_unlock(&state->ss->status_lock);\n\t\treturn;\n\t}\n\tpr_debug("selinux: policyload seqno=%d page=%p", seqno,\n\t\t state->ss->status_page);' + s[end:]
           open(p, 'w').write(s)
           print('stock-shape guard patched')
           PYEOF
@@ -1590,7 +1590,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
- echo "== Shizuku(shell, uid 2000) status =="
+          echo "== Shizuku(shell, uid 2000) status =="
           F=security/selinux/selinuxfs.c
           test -f "$F" || { echo "::error::$F not found"; exit 1; }
           grep -q 'current_uid()\.val >= 10000 && ksu_selinux_hide_enabled' "$F" \
@@ -1607,7 +1607,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim20 policy app/shell policy vendor stock =="
+          echo "== slim20 policy app/shell policy vendor stock =="
           F=security/selinux/selinuxfs.c
           test -f "$F" || { echo "::error::$F not found"; exit 1; }
           ! grep -q 'ksu_fake_policy_data' "$F" || { echo "-- already patched, skip"; exit 0; }
@@ -1619,10 +1619,10 @@ jobs:
           anchor = 'static int sel_open_policy(struct inode *inode, struct file *filp)'
           assert s.count(anchor) == 1, 'anchor not unique: %d' % s.count(anchor)
           helpers = r'''/* slim20: policy fake page - serve vendor stock precompiled policy to app/shell.
- * 4.6.3 "Direct exact rule:" policy KSU/Zygisk
- * 5.4 sel_open_policy policydb plm->data read/mmap
- * stock enforcement
- * fail-open policy */
+          * 4.6.3 "Direct exact rule:" policy KSU/Zygisk
+          * 5.4 sel_open_policy policydb plm->data read/mmap
+          * stock enforcement
+          * fail-open policy */
           static char *ksu_fake_policy_data;
           static size_t ksu_fake_policy_len;
           static DEFINE_MUTEX(ksu_fake_policy_mutex);
@@ -1723,7 +1723,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim21 TracerPid root (uid 0) app =="
+          echo "== slim21 TracerPid root (uid 0) app =="
           python3 - <<'PYEOF'
           import sys
           p = 'fs/proc/array.c'
@@ -1756,7 +1756,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim26 uid 0 tracer root slim21 TracerPid =="
+          echo "== slim26 uid 0 tracer root slim21 TracerPid =="
           python3 - <<'PYEOF'
           import sys
           p = 'kernel/ptrace.c'
@@ -1801,7 +1801,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim29 kill(pid,0) 1 =="
+          echo "== slim29 kill(pid,0) 1 =="
           python3 - <<'PYEOF'
           import sys
           p = 'kernel/signal.c'
@@ -1882,7 +1882,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim28 ptrace(SEIZE/ATTACH) + bit1 =="
+          echo "== slim28 ptrace(SEIZE/ATTACH) + bit1 =="
           python3 - <<'PYEOF'
           import sys
           p = 'kernel/ptrace.c'
@@ -1955,7 +1955,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim28 /proc/sys/kernel/proc_view_mask =="
+          echo "== slim28 /proc/sys/kernel/proc_view_mask =="
           python3 - <<'PYEOF'
           import sys
           p = 'kernel/sysctl.c'
@@ -2007,7 +2007,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim30/slim31/slim31c =${CAMO_MODE} + =="
+          echo "== slim30/slim31/slim31c =${CAMO_MODE} + =="
           python3 - <<'PYEOF'
           import os, sys
           mode = os.environ.get('CAMO_MODE', '1')
@@ -2053,7 +2053,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim30 /proc/net/unix bit2 =="
+          echo "== slim30 /proc/net/unix bit2 =="
           python3 - <<'PYEOF'
           import sys
           p = 'net/unix/af_unix.c'
@@ -2138,9 +2138,9 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim30 UNIX_DIAG sock_diag unix bit2 =="
- echo "== v5.4 unix diag net/unix/diag.c /proc/net/unix"
- echo " proc diag =="
+          echo "== slim30 UNIX_DIAG sock_diag unix bit2 =="
+          echo "== v5.4 unix diag net/unix/diag.c /proc/net/unix"
+          echo " proc diag =="
           python3 - <<'PYEOF'
           import sys
           p = 'net/unix/diag.c'
@@ -2221,8 +2221,8 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim30 netlink diag bit3 =="
- echo "== owner task comm netlink socket dump =="
+          echo "== slim30 netlink diag bit3 =="
+          echo "== owner task comm netlink socket dump =="
           python3 - <<'PYEOF'
           import sys
           p = 'net/netlink/diag.c'
@@ -2340,7 +2340,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim31 /proc/cmdline uid>=10000/shell androidboot.verifiedbootstate= token =="
+          echo "== slim31 /proc/cmdline uid>=10000/shell androidboot.verifiedbootstate= token =="
           python3 - <<'PYEOF'
           import sys
           p = 'fs/proc/cmdline.c'
@@ -2413,7 +2413,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim31c getpriority(PRIO_PROCESS) bit5 nice=0 ESRCH =="
+          echo "== slim31c getpriority(PRIO_PROCESS) bit5 nice=0 ESRCH =="
           python3 - <<'PYEOF'
           import sys
           p = 'kernel/sys.c'
@@ -2501,7 +2501,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim34 exec ksud comm ${DAEMON_COMM} =="
+          echo "== slim34 exec ksud comm ${DAEMON_COMM} =="
           python3 - <<'PYEOF'
           import os, re, sys
           alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
@@ -2561,7 +2561,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim36 __set_task_comm() exec prctl(PR_SET_NAME) =="
+          echo "== slim36 __set_task_comm() exec prctl(PR_SET_NAME) =="
           python3 - <<'PYEOF'
           import os, re, sys
           alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
@@ -2615,7 +2615,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim35 /proc/<pid>/cmdline uid>=10000/shell comm =="
+          echo "== slim35 /proc/<pid>/cmdline uid>=10000/shell comm =="
           python3 - <<'PYEOF'
           import os, re, sys
           alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
@@ -2736,7 +2736,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim23 app/shell overlayfs =="
+          echo "== slim23 app/shell overlayfs =="
           MAGIC="${{ inputs.fake_fs_magic || '0xEF53' }}"
           python3 - "$MAGIC" <<'PYEOF'
           import re, sys
@@ -2781,7 +2781,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim38 ioprio_set()/ioprio_get() bit6 =="
+          echo "== slim38 ioprio_set()/ioprio_get() bit6 =="
           python3 - <<'PYEOF'
           import os, re, sys
           alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
@@ -2929,7 +2929,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim52 /data/local ino stat + getdents =="
+          echo "== slim52 /data/local ino stat + getdents =="
           ST="fs/stat.c"
           RT="fs/readdir.c"
           test -f "$ST" || { echo "::error::fs/stat.c not found"; exit 1; }
@@ -3102,7 +3102,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim53 /data/adb stock root ENOENT+43ns =="
+          echo "== slim53 /data/adb stock root ENOENT+43ns =="
           NI="fs/namei.c"
           OP="fs/open.c"
           test -f "$NI" || { echo "::error::fs/namei.c not found"; exit 1; }
@@ -3195,7 +3195,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim51 /proc/sys/kernel stock root detected =="
+          echo "== slim51 /proc/sys/kernel stock root detected =="
           PT="fs/proc/proc_sysctl.c"
           test -f "$PT" || { echo "::error::fs/proc/proc_sysctl.c not found"; exit 1; }
           python3 - "$PT" <<'SLIM51SYSCTL_EOF'
@@ -3286,7 +3286,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim44/45 uid getpriority(PRIO_USER) uid -ESRCH =="
+          echo "== slim44/45 uid getpriority(PRIO_USER) uid -ESRCH =="
           python3 - <<'PYEOF'
           import os, re, sys
           uids = os.environ.get('UID_MASK_UIDS', '').strip()
@@ -3419,7 +3419,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim44/45 ioprio_get(IOPRIO_WHO_USER, uid) -ESRCH uid =="
+          echo "== slim44/45 ioprio_get(IOPRIO_WHO_USER, uid) -ESRCH uid =="
 
           python3 - <<'PYEOF'
           import re, sys
@@ -3475,7 +3475,7 @@ jobs:
         run: |
           set -euo pipefail
 
- echo "== slim25 app/shell ksud root =="
+          echo "== slim25 app/shell ksud root =="
           python3 - <<'PYEOF'
           import sys
           p = 'fs/proc/base.c'
@@ -3551,7 +3551,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
- echo "== slim13 stat/faccessat su uid =="
+          echo "== slim13 stat/faccessat su uid =="
           python3 - <<'PYEOF'
           import re, sys
           p = 'drivers/kernelsu/feature/sucompat.c'
@@ -3578,16 +3578,16 @@ jobs:
         shell: bash
         run: |
           echo "== slim16/slim20: AVC spoof DISABLED ==" 
- echo "slim16 2026-11-26 avc_audit_post_callback kernelsu detected AUDITPATCH AVC spoof "
- echo "slim20 AUDITPATCH audit rewrite "
- echo " KSU/SUSFS AVC denied scontext/tcontext audit "
+          echo "slim16 2026-11-26 avc_audit_post_callback kernelsu detected AUDITPATCH AVC spoof "
+          echo "slim20 AUDITPATCH audit rewrite "
+          echo " KSU/SUSFS AVC denied scontext/tcontext audit "
 
       - name: Obfuscate KSU/SUSFS kernel symbols (kallsyms anti-probe, slim10)
         working-directory: kernel
         if: inputs.obfuscate_symbols == 'true'
         run: |
           set -euo pipefail
- echo "== kallsyms ksu_/susfs_ =="
+          echo "== kallsyms ksu_/susfs_ =="
           python3 - <<'PYEOF'
           import re, os, sys
           pat_ksu = re.compile(r'ksu_')
@@ -3601,7 +3601,7 @@ jobs:
               return m.group(1) + pat_susfs.sub('rsy_', pat_ksu.sub('rsx_', m.group(2))) + m.group(3)
 
           def tokenize(s):
- """C / / """
+          """C / / """
               out, lits = [], []
               i, n = 0, len(s)
               CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
@@ -3668,7 +3668,7 @@ jobs:
               return inc_pat.sub(_fix_inc, s2)
 
           def strip_code(s):
- """ """
+          """ """
               out = []
               i, n = 0, len(s)
               CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
@@ -3822,7 +3822,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
- echo "== slim38 kallsyms ksu→kxu susfs→suxfs =="
+          echo "== slim38 kallsyms ksu→kxu susfs→suxfs =="
           python3 - <<'PYEOF'
           import sys
           p = 'scripts/kallsyms.c'
@@ -3896,7 +3896,7 @@ jobs:
                  CROSS_COMPILE=aarch64-linux-gnu- \
                  CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
 
- echo "== defconfig SUSFS =="
+          echo "== defconfig SUSFS =="
           DEFCONFIG_PATH="./arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
           test -f "$DEFCONFIG_PATH" || { echo "::error::defconfig not found at $DEFCONFIG_PATH"; exit 1; }
           sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEFCONFIG_PATH"
@@ -3911,15 +3911,15 @@ jobs:
           grep -q 'CONFIG_KSU_SUSFS_SUS_MAP=y' "$DEFCONFIG_PATH" \
             || { echo "::error::defconfig SUSFS append failed"; exit 1; }
 
- echo "== pstore ramoops /sys/fs/pstore/console-ramoops-* =="
+          echo "== pstore ramoops /sys/fs/pstore/console-ramoops-* =="
           for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE; do
             echo "CONFIG_${sym}=y" >> "$DEFCONFIG_PATH"
           done
 
- echo "== defconfig =="
+          echo "== defconfig =="
           make O=out ARCH=arm64 "${{ env.DEFCONFIG_NAME }}"
 
- echo "== SukiSU-Ultra builtin SUSFS =="
+          echo "== SukiSU-Ultra builtin SUSFS =="
           scripts/config --file out/.config \
             --enable  KSU \
             --enable  KSU_SUSFS \
@@ -3959,7 +3959,7 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
 
- echo "== SUSFS =="
+          echo "== SUSFS =="
           for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                      KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
@@ -4100,7 +4100,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
- echo "== slim12 /proc/config.gz =="
+          echo "== slim12 /proc/config.gz =="
           python3 - <<'PYEOF'
           import re, sys
           mk = open('kernel/Makefile').read()
@@ -4519,7 +4519,7 @@ jobs:
             || { echo "::error::reset_assert label still present"; exit 1; }
           echo "-- verified: reset_assert label removed, no goto references in file"
 
- - name: 
+      - name: Fix focaltech touchscreen Makefile indentation
         working-directory: kernel
         run: |
           set -e
@@ -4661,7 +4661,7 @@ jobs:
           echo "KERNELRELEASE=$REL"
           if [ "$REL" != "5.4.302--6-g59565037-ab63821773" ]; then
             echo "::error::KERNELRELEASE not in expected stock format: $REL"
- echo " expected: 5.4.302--6-g59565037-ab63821773 (v7/v8 )"
+          echo " expected: 5.4.302--6-g59565037-ab63821773 (v7/v8 )"
             exit 1
           fi
           echo "-- slim41: uname/proc-version will report stock-format release (digits-only g-segment, no -dirty)"
@@ -4761,37 +4761,37 @@ jobs:
           set -euo pipefail
 
           cat > /tmp/release-notes.md <<'RELEASE_EOF'
- - **slim59.4 4.6.4 dmesg + stock/live policy dump ** slim59.3 kernelsu detected 59.3 dmesg 30+ seal uid=10299 untrusted_app -EINVAL **stock policy untrusted_app security class ** policy dump stock 17 security untrusted_app app_zygote/shell compute_av+check_context → stock **-EACCES** 59.2/59.3 ** ** -EINVAL ** ** EACCES = = KSU slim57-59.3 ** = ** 7 access/context/user/create/relabel/member/validatetrans buffer avc_has_perm COMPUTE_AV/CHECK_CONTEXT/COMPUTE_USER/COMPUTE_CREATE/COMPUTE_RELABEL/COMPUTE_MEMBER/VALIDATE_TRANS stock -EACCES stock init/servicemanager/shell/app_zygote/zygote/webview_zygote/system_server stock type -EINVAL stock tcon/scon su-deny ksu_oracle 
- - ** ** LSPosed + → 4.6.4 → `dmesg | grep ksu_oracle` precheck-deny stock EACCES tag ksu_oracle seal uid>=10000 -EINVAL 
- - **slim59.3 v13 59.2 ** oracle diverge S1-S9 allowed=0 = su-deny K1-K7/N1/N2 -EINVAL = tcon context/user/create/relabel/member/validatetrans stock mountinfo 34 stock APEX loop KSU 0.14/0.04 1.2 ** = SCON ** v13 K tcon=live-only live policy ksu type app root `u:r:ksu:s0 u:object_r:<stock type>` access 59.2 stock source type -EINVAL DirtySepolicy ksu_oracle ** = ** L1 59.2 tcon=live-only → -EINVAL L2 scon=live-only tcon → ** SELinux ** security_sid_to_context init/servicemanager/ksu/su live init 59.1 = LSPosed + uid0 app_zygote app -EINVAL = stock ** slim58 uid>=10000 buffer → app_zygote/untrusted_app scon-pass ** LSPosed + dmesg init scon-pass → → 
+          - **slim59.4 4.6.4 dmesg + stock/live policy dump ** slim59.3 kernelsu detected 59.3 dmesg 30+ seal uid=10299 untrusted_app -EINVAL **stock policy untrusted_app security class ** policy dump stock 17 security untrusted_app app_zygote/shell compute_av+check_context → stock **-EACCES** 59.2/59.3 ** ** -EINVAL ** ** EACCES = = KSU slim57-59.3 ** = ** 7 access/context/user/create/relabel/member/validatetrans buffer avc_has_perm COMPUTE_AV/CHECK_CONTEXT/COMPUTE_USER/COMPUTE_CREATE/COMPUTE_RELABEL/COMPUTE_MEMBER/VALIDATE_TRANS stock -EACCES stock init/servicemanager/shell/app_zygote/zygote/webview_zygote/system_server stock type -EINVAL stock tcon/scon su-deny ksu_oracle 
+          - ** ** LSPosed + → 4.6.4 → `dmesg | grep ksu_oracle` precheck-deny stock EACCES tag ksu_oracle seal uid>=10000 -EINVAL 
+          - **slim59.3 v13 59.2 ** oracle diverge S1-S9 allowed=0 = su-deny K1-K7/N1/N2 -EINVAL = tcon context/user/create/relabel/member/validatetrans stock mountinfo 34 stock APEX loop KSU 0.14/0.04 1.2 ** = SCON ** v13 K tcon=live-only live policy ksu type app root `u:r:ksu:s0 u:object_r:<stock type>` access 59.2 stock source type -EINVAL DirtySepolicy ksu_oracle ** = ** L1 59.2 tcon=live-only → -EINVAL L2 scon=live-only tcon → ** SELinux ** security_sid_to_context init/servicemanager/ksu/su live init 59.1 = LSPosed + uid0 app_zygote app -EINVAL = stock ** slim58 uid>=10000 buffer → app_zygote/untrusted_app scon-pass ** LSPosed + dmesg init scon-pass → → 
 
- - **slim59 v13 root/uid10000 pass slim58 = uid>=10000 ** app_zygote app_zygote root uid 0 stock policy app_zygote security:{compute_av,check_context} stock_policy.bin avd=0x9 → access/context stock uid0 app_zygote slim54~58 uid>=10000 → oracle live policydb ① oracle access/context/user/create/relabel/member transaction + validatetrans __user copy_from_user uid live-only type ksu/ksu_file/su_key/su_file/magisk/magisk_file → -EINVAL =stock type su setprocattr ksud supercall policy load load avc_has_perm selinuxfs ② su access sel_write_access security_compute_av_user scnprintf ":su:" → avd.allowed=0 avd.auditallow=0 auditdeny/seqno/flags stock su =dontaudit → auditdeny seqno=1 → shell→su transition su→shell_exec/toolbox_exec/servicemanager_prop/system_server/heapprofd live allow stock deny ③ validatetrans su → -EACCES stock su transition allow v13 denied EACCES ** setprocattr/load/supercall su transition **
+          - **slim59 v13 root/uid10000 pass slim58 = uid>=10000 ** app_zygote app_zygote root uid 0 stock policy app_zygote security:{compute_av,check_context} stock_policy.bin avd=0x9 → access/context stock uid0 app_zygote slim54~58 uid>=10000 → oracle live policydb ① oracle access/context/user/create/relabel/member transaction + validatetrans __user copy_from_user uid live-only type ksu/ksu_file/su_key/su_file/magisk/magisk_file → -EINVAL =stock type su setprocattr ksud supercall policy load load avc_has_perm selinuxfs ② su access sel_write_access security_compute_av_user scnprintf ":su:" → avd.allowed=0 avd.auditallow=0 auditdeny/seqno/flags stock su =dontaudit → auditdeny seqno=1 → shell→su transition su→shell_exec/toolbox_exec/servicemanager_prop/system_server/heapprofd live allow stock deny ③ validatetrans su → -EACCES stock su transition allow v13 denied EACCES ** setprocattr/load/supercall su transition **
 
- - **slim58 oracle live-only type :su: slim57 ** policy dump oracle ①su type stock MIUI policy live/stock live-only 111 su vendor policy userfaultfd dontaudit KSU DirtySepolicy shell→su stock DENY slim56/57 ":su:" -EINVAL stock ② KSU live-only type = ksu ksu_file su_key type dump su_file/magisk/magisk_file policy slim57 slim54 susfs "su" "su_key" su stock parse → ksu/ksu_file/su_key -EINVAL slim55 reboot gate slim19/54 susfs 
+          - **slim58 oracle live-only type :su: slim57 ** policy dump oracle ①su type stock MIUI policy live/stock live-only 111 su vendor policy userfaultfd dontaudit KSU DirtySepolicy shell→su stock DENY slim56/57 ":su:" -EINVAL stock ② KSU live-only type = ksu ksu_file su_key type dump su_file/magisk/magisk_file policy slim57 slim54 susfs "su" "su_key" su stock parse → ksu/ksu_file/su_key -EINVAL slim55 reboot gate slim19/54 susfs 
 
- - **slim57 run#6 slim42/46 TWRP "Updater ended with ERROR: 1"** = anykernel.sh do.devicecheck=1 TWRP A12 TWRP getprop / ro.product.device → abort("Unsupported Device!") BOOTMODE=true props 2026-11-24 bakasu-modern v5 slim do.devicecheck=0 + AK3 update-binary/Image.gz .git ** run#5 **
- - **slim57 slim56 su ** slim56 root supercall su + su shell /data/adb/modules = su slim56 string_to_context_struct setprocattr su uid>=10000 su- context setexeccon/setcon -EINVAL slim54 ksu_selinux_hide_running false ① slim56 setprocattr/create/relabel/member stock su ② selinuxfs.c oracle my_write_access=access my_write_context=context sel_write_user=user uid>=10000 + ":ksu:"/":ksu_file:"/":su:"/":su_file:"/":magisk:"/":magisk_file:" → -EINVAL system_app ③setprocattr su = setcon type stock -EINVAL MAC EACCES access slim58 ** su → detected access -EINVAL **
- - **slim56 avc oracle string_to_context_struct detected selinux_hide slim57 selinuxfs ** slim55 ①live/stock policy diff dump stock MIUI `allow app_zygote selinuxfs:file { read,write,open,... }` live stock KSU → app_zygote /sys/fs/selinux/access policydb avc ②vendor susfs v2.3.0 my_write_access/my_write_context `ksu_selinux_hide_running` SukiSU Nova feature/selinux_hide.c false → SELinux app sel_write_access slim54 susfs ③ policydb SukiSU rules.c ksu permissive /ksu_file allow domain ksu_file:* ALL 108 → tcontext=ksu_file stock type -EINVAL 
- - **slim55 reboot supercall oracle detected ** SukiSU Nova builtin pin 4bec532 SukiSU_src/kernel/supercall/dispatch.c ksu_handle_sys_reboot SUSFS reboot(0xDEADBEEF, 0xCAFEBABE, ...) fd uid/ app 0 KSU fd stock root reboot() ns_capable -EPERM builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow stock root 100% detected KernelSU Root Root v9 prctl EINVAL BakaSU supercall reboot() prctl SukiSU Nova builtin SukiSU_src/kernel/supercall/dispatch.c KernelSU/kernel/supercall.c dispatch.c KSU_INSTALL_MAGIC2 root ksu_manager_uid_authorized return -EINVAL → kernel/reboot.c orig_flow stock ns_capable -EPERM errno fd builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow reboot_gate true Integrate slim55 reboot_gate=false manager uid ksud root \n - **slim54 avc oracle detected hacker native check ** libselinux API avc oracle open policy "hook " ksud sepolicy patch /sys/fs/selinux/load → policydb ksu/ksu_file type stock type → context -EINVAL avc_has_perm(untrusted_app, ksu_file, file, read) KSU allow/deny slim19 susfs_string_to_context_struct uid>=10000 access/context/setprocattr type KSU ksu/ksu_file/su/su_file/magisk/magisk_file → goto out → -EINVAL stock "type " root uid 0 susfs ksud libsepol patch su sid MIUI user build stock policy type SukiSU root supercall libselinux root app `echo "u:r:untrusted_app:s0 u:r:ksu_file:s0 file read" > /sys/fs/selinux/access` -EINVAL foo type policy slim20 
- - **slim53 /data/adb stock detected ** chunqiu_timing_audit v11 app uid 10331 sus_path ** ** /data/adb/ksu statx 49.4ns ≈ 43.3ns ** ** root EACCES+221.8ns stock /data/adb ENOENT+~43ns errno EACCES≠ENOENT 5 root detected stock fs/namei.c filename_lookup stat/statx/newfstatat/faccessat/user_path fs/open.c do_sys_open open/openat root /data/adb{,/*} putname -ENOENT ≈40ns errno+ root uid 0 statx:newfstatat ratio 0.9 → slim45/46/52 
- - **slim52 /data/local ino stat + getdents ** slim51 stat /data/local/tmp 5680 slim50 stat /data/local 1893309 ls -ai /data d_ino 1893375 slim50 vfs_statx fd open(O_PATH)+fstat vfs_statx_fd getdents inode ① fs/stat.c vfs_statx vfs_getattr security stat/statx/newfstatat/fstat/O_PATH+fstat /data/local→5679 /data/local/tmp→5680 ② fs/readdir.c iterate_dir dir_context actor getdents/getdents64/compat/ stat slim45/46 statx `stat /data/local` 5679 `stat /data/local/tmp` 5680 `ls -ai /data` local d_ino 5679
- - **slim51 /proc/sys/kernel stock root detected ** root adb shell su readdir /proc/sys/kernel proc_view_mask / proc_view_uid_mask stock Root fs/proc/proc_sysctl.c ① proc_sys_lookup root -ENOENT stock ② readdir root stock root uid 0 / CAP_SYS_ADMIN root `ls /proc/sys/kernel | grep proc_view` su 
- - **slim50 /data/local/tmp inode stock Suspicious Surroundings (b) ** (b) "ino=1893375" /data/local/tmp f2fs inode stat stock 5680 userdata → inode vfs_statx vfs_getattr path_put stat->ino=5680 5.4 stat/statx/newfstatat vfs_statx statx:newfstatat `stat /data/local/tmp` ino 5680 Susfs kstat path=/data/local/tmp ino=5680
- - **slim49 slim48 ** uname -v Mar 2023 SukiSU /proc/version Oct 2026 stock uts KBUILD_BUILD_TIMESTAMP Mon Mar 20 12:57:12 UTC 2023 + Tampered kernel CI Image linux_banner release ** uname **
- - **slim46 /proc/config.gz "KernelSU" ** slim44 `zcat /proc/config.gz | grep -i ksu` 3 2 Kconfig .config "# KernelSU - SUSFS" / "# end of KernelSU - SUSFS" IKCONFIG root slim12 ① KernelSU/kernelsu/SukiSU/sukisu/SUSFS/susfs ② `grep -iwE 'ksu|kernelsu|sukisu|susfs'` -i stock CHECKSUM ksu /proc/config.gz stock 0 
- - **slim45 statx manual hook ** 4.6.4 detected = " KernelSU " newfstatat : statx > 1.2 SukiSU builtin hook manual hook fs/stat.c newfstatat ksu_handle_stat static_branch statx → newfstatat hook statx vfs_statx flag→flags → statx su → ~1.0 KernelSU CI SukiSU builtin builtin chunqiu-timing-audit.sh 
- - **slim45 slim44 bit0 ** camouflage 81 → 80 detected " " " " bit0 40% bit0 `echo 81 > /proc/sys/kernel/proc_view_mask` 
- - **slim43/44 ** uid ioprio -ESRCH + Tampered kernel uid getpriority/ioprio uid -ESRCH uid 24 uid 
- - slim41 bit6 ioprio kallsyms ksu→kxu / susfs→suxfs 0 comm+cmdline slim34/35/36 mode 80 bit4 cmdline + bit6 ioprio gh CLI Release
- - **slim22~31c ** overlayfs statfs /proc TracerPid + uid0 tracer kill/ptrace + sysctl unix/netlink socket cmdline verifiedbootstate getpriority nice 0 ESRCH 
- - **slim38 ** daemon hide_procs=false camouflage 80 bit4 cmdline + bit6 ioprio exec ksud comm daemon_comm vendor.audio " " ESRCH hide_procs=true 
- - **slim37** bit6 ioprio_set/ioprio_get 5,560 ioprio_set pid ESRCH/EPERM ioprio /proc =0 
- - **slim38** kallsyms patch scripts/kallsyms.c read_symbol() ksu→kxu susfs→suxfs ksu 0 127 chksum "ksu" 102 "susfs" grep /proc/kallsyms 0 vanilla v5.4 0 host + 
- - Release zip/artifact/tag = slim41 slim34 
- - slim20 SELinux policy app/shell policy stock precompiled_sepolicy + status {0,0} + sus_avd spoof
- - uname stock .scmversion --6-g59565037-ab63821773 + **uname -v stock ** KBUILD_BUILD_TIMESTAMP input kbuild_build_timestamp stock compile.h/Image 
- - cpufreq revert boot_opt blob:none clone LSM file_permission KSU_VERSION Image Release 
- - Release zip/artifact/tag/name = slim51
+          - **slim57 run#6 slim42/46 TWRP "Updater ended with ERROR: 1"** = anykernel.sh do.devicecheck=1 TWRP A12 TWRP getprop / ro.product.device → abort("Unsupported Device!") BOOTMODE=true props 2026-11-24 bakasu-modern v5 slim do.devicecheck=0 + AK3 update-binary/Image.gz .git ** run#5 **
+          - **slim57 slim56 su ** slim56 root supercall su + su shell /data/adb/modules = su slim56 string_to_context_struct setprocattr su uid>=10000 su- context setexeccon/setcon -EINVAL slim54 ksu_selinux_hide_running false ① slim56 setprocattr/create/relabel/member stock su ② selinuxfs.c oracle my_write_access=access my_write_context=context sel_write_user=user uid>=10000 + ":ksu:"/":ksu_file:"/":su:"/":su_file:"/":magisk:"/":magisk_file:" → -EINVAL system_app ③setprocattr su = setcon type stock -EINVAL MAC EACCES access slim58 ** su → detected access -EINVAL **
+          - **slim56 avc oracle string_to_context_struct detected selinux_hide slim57 selinuxfs ** slim55 ①live/stock policy diff dump stock MIUI `allow app_zygote selinuxfs:file { read,write,open,... }` live stock KSU → app_zygote /sys/fs/selinux/access policydb avc ②vendor susfs v2.3.0 my_write_access/my_write_context `ksu_selinux_hide_running` SukiSU Nova feature/selinux_hide.c false → SELinux app sel_write_access slim54 susfs ③ policydb SukiSU rules.c ksu permissive /ksu_file allow domain ksu_file:* ALL 108 → tcontext=ksu_file stock type -EINVAL 
+          - **slim55 reboot supercall oracle detected ** SukiSU Nova builtin pin 4bec532 SukiSU_src/kernel/supercall/dispatch.c ksu_handle_sys_reboot SUSFS reboot(0xDEADBEEF, 0xCAFEBABE, ...) fd uid/ app 0 KSU fd stock root reboot() ns_capable -EPERM builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow stock root 100% detected KernelSU Root Root v9 prctl EINVAL BakaSU supercall reboot() prctl SukiSU Nova builtin SukiSU_src/kernel/supercall/dispatch.c KernelSU/kernel/supercall.c dispatch.c KSU_INSTALL_MAGIC2 root ksu_manager_uid_authorized return -EINVAL → kernel/reboot.c orig_flow stock ns_capable -EPERM errno fd builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow reboot_gate true Integrate slim55 reboot_gate=false manager uid ksud root \n - **slim54 avc oracle detected hacker native check ** libselinux API avc oracle open policy "hook " ksud sepolicy patch /sys/fs/selinux/load → policydb ksu/ksu_file type stock type → context -EINVAL avc_has_perm(untrusted_app, ksu_file, file, read) KSU allow/deny slim19 susfs_string_to_context_struct uid>=10000 access/context/setprocattr type KSU ksu/ksu_file/su/su_file/magisk/magisk_file → goto out → -EINVAL stock "type " root uid 0 susfs ksud libsepol patch su sid MIUI user build stock policy type SukiSU root supercall libselinux root app `echo "u:r:untrusted_app:s0 u:r:ksu_file:s0 file read" > /sys/fs/selinux/access` -EINVAL foo type policy slim20 
+          - **slim53 /data/adb stock detected ** chunqiu_timing_audit v11 app uid 10331 sus_path ** ** /data/adb/ksu statx 49.4ns ≈ 43.3ns ** ** root EACCES+221.8ns stock /data/adb ENOENT+~43ns errno EACCES≠ENOENT 5 root detected stock fs/namei.c filename_lookup stat/statx/newfstatat/faccessat/user_path fs/open.c do_sys_open open/openat root /data/adb{,/*} putname -ENOENT ≈40ns errno+ root uid 0 statx:newfstatat ratio 0.9 → slim45/46/52 
+          - **slim52 /data/local ino stat + getdents ** slim51 stat /data/local/tmp 5680 slim50 stat /data/local 1893309 ls -ai /data d_ino 1893375 slim50 vfs_statx fd open(O_PATH)+fstat vfs_statx_fd getdents inode ① fs/stat.c vfs_statx vfs_getattr security stat/statx/newfstatat/fstat/O_PATH+fstat /data/local→5679 /data/local/tmp→5680 ② fs/readdir.c iterate_dir dir_context actor getdents/getdents64/compat/ stat slim45/46 statx `stat /data/local` 5679 `stat /data/local/tmp` 5680 `ls -ai /data` local d_ino 5679
+          - **slim51 /proc/sys/kernel stock root detected ** root adb shell su readdir /proc/sys/kernel proc_view_mask / proc_view_uid_mask stock Root fs/proc/proc_sysctl.c ① proc_sys_lookup root -ENOENT stock ② readdir root stock root uid 0 / CAP_SYS_ADMIN root `ls /proc/sys/kernel | grep proc_view` su 
+          - **slim50 /data/local/tmp inode stock Suspicious Surroundings (b) ** (b) "ino=1893375" /data/local/tmp f2fs inode stat stock 5680 userdata → inode vfs_statx vfs_getattr path_put stat->ino=5680 5.4 stat/statx/newfstatat vfs_statx statx:newfstatat `stat /data/local/tmp` ino 5680 Susfs kstat path=/data/local/tmp ino=5680
+          - **slim49 slim48 ** uname -v Mar 2023 SukiSU /proc/version Oct 2026 stock uts KBUILD_BUILD_TIMESTAMP Mon Mar 20 12:57:12 UTC 2023 + Tampered kernel CI Image linux_banner release ** uname **
+          - **slim46 /proc/config.gz "KernelSU" ** slim44 `zcat /proc/config.gz | grep -i ksu` 3 2 Kconfig .config "# KernelSU - SUSFS" / "# end of KernelSU - SUSFS" IKCONFIG root slim12 ① KernelSU/kernelsu/SukiSU/sukisu/SUSFS/susfs ② `grep -iwE 'ksu|kernelsu|sukisu|susfs'` -i stock CHECKSUM ksu /proc/config.gz stock 0 
+          - **slim45 statx manual hook ** 4.6.4 detected = " KernelSU " newfstatat : statx > 1.2 SukiSU builtin hook manual hook fs/stat.c newfstatat ksu_handle_stat static_branch statx → newfstatat hook statx vfs_statx flag→flags → statx su → ~1.0 KernelSU CI SukiSU builtin builtin chunqiu-timing-audit.sh 
+          - **slim45 slim44 bit0 ** camouflage 81 → 80 detected " " " " bit0 40% bit0 `echo 81 > /proc/sys/kernel/proc_view_mask` 
+          - **slim43/44 ** uid ioprio -ESRCH + Tampered kernel uid getpriority/ioprio uid -ESRCH uid 24 uid 
+          - slim41 bit6 ioprio kallsyms ksu→kxu / susfs→suxfs 0 comm+cmdline slim34/35/36 mode 80 bit4 cmdline + bit6 ioprio gh CLI Release
+          - **slim22~31c ** overlayfs statfs /proc TracerPid + uid0 tracer kill/ptrace + sysctl unix/netlink socket cmdline verifiedbootstate getpriority nice 0 ESRCH 
+          - **slim38 ** daemon hide_procs=false camouflage 80 bit4 cmdline + bit6 ioprio exec ksud comm daemon_comm vendor.audio " " ESRCH hide_procs=true 
+          - **slim37** bit6 ioprio_set/ioprio_get 5,560 ioprio_set pid ESRCH/EPERM ioprio /proc =0 
+          - **slim38** kallsyms patch scripts/kallsyms.c read_symbol() ksu→kxu susfs→suxfs ksu 0 127 chksum "ksu" 102 "susfs" grep /proc/kallsyms 0 vanilla v5.4 0 host + 
+          - Release zip/artifact/tag = slim41 slim34 
+          - slim20 SELinux policy app/shell policy stock precompiled_sepolicy + status {0,0} + sus_avd spoof
+          - uname stock .scmversion --6-g59565037-ab63821773 + **uname -v stock ** KBUILD_BUILD_TIMESTAMP input kbuild_build_timestamp stock compile.h/Image 
+          - cpufreq revert boot_opt blob:none clone LSM file_permission KSU_VERSION Image Release 
+          - Release zip/artifact/tag/name = slim51
           - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
           RELEASE_EOF
 
