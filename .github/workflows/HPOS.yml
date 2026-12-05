@@ -4641,13 +4641,7 @@ jobs:
           python3 - <<'FAKE_STATE_EOF'
           import sys
 
-          targets = [
-              'security/selinux/hooks.c',
-              'security/selinux/selinuxfs.c',
-          ]
-
-          helper_block = (
-              'struct selinux_state fake_state;\n\n'
+          helper_fn = (
               '/* Fallback when fake_state is not populated so NULL ->ss is never dereferenced. */\n'
               'static inline struct selinux_state *ksu_fake_state(void)\n'
               '{\n'
@@ -4655,23 +4649,39 @@ jobs:
               '}\n'
           )
 
-          for path in targets:
+          def patch_file(path, define_global):
               s = open(path, encoding='utf-8', errors='surrogateescape').read()
               if 'static inline struct selinux_state *ksu_fake_state(void)' in s:
                   print(f'{path}: already patched - skipping')
-                  continue
+                  return
 
               s = s.replace('&fake_state', 'ksu_fake_state()')
 
               extern_decl = 'extern struct selinux_state fake_state;'
-              if s.count(extern_decl) != 1:
-                  sys.exit(f'::error::{path}: expected 1 "{extern_decl}", got {s.count(extern_decl)}')
-              s = s.replace(extern_decl, helper_block, 1)
+              def_decl = 'struct selinux_state fake_state;'
+
+              if define_global:
+                  if s.count(extern_decl) == 1:
+                      s = s.replace(extern_decl, def_decl + '\n\n' + helper_fn, 1)
+                  elif s.count(def_decl) == 1:
+                      s = s.replace(def_decl, def_decl + '\n\n' + helper_fn, 1)
+                  else:
+                      sys.exit(f'::error::{path}: fake_state declaration not found')
+              else:
+                  if s.count(def_decl) == 1 and s.count(extern_decl) == 0:
+                      s = s.replace(def_decl, extern_decl + '\n\n' + helper_fn, 1)
+                  elif s.count(extern_decl) == 1:
+                      s = s.replace(extern_decl, extern_decl + '\n\n' + helper_fn, 1)
+                  else:
+                      sys.exit(f'::error::{path}: fake_state declaration not found')
 
               open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
-              print(f'{path}: patched fake_state -> ksu_fake_state()')
+              print(f'{path}: patched fake_state')
+
+          patch_file('security/selinux/hooks.c', define_global=True)
+          patch_file('security/selinux/selinuxfs.c', define_global=False)
           FAKE_STATE_EOF
-          grep -rn "ksu_fake_state" security/selinux/hooks.c security/selinux/selinuxfs.c
+          grep -rn "fake_state" security/selinux/hooks.c security/selinux/selinuxfs.c
           
           make O=out ARCH=arm64 olddefconfig
 
