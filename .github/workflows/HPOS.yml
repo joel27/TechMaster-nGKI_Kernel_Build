@@ -4634,6 +4634,45 @@ jobs:
               || { echo "::error::cannot enable SECURITY_DMESG_RESTRICT (symbol missing in this tree?)"; exit 1; }
           fi
 
+      - name: Fix undefined fake_state in SELinux hooks and selinuxfs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          python3 - <<'FAKE_STATE_EOF'
+          import sys
+
+          targets = [
+              'security/selinux/hooks.c',
+              'security/selinux/selinuxfs.c',
+          ]
+
+          helper_block = (
+              'struct selinux_state fake_state;\n\n'
+              '/* Fallback when fake_state is not populated so NULL ->ss is never dereferenced. */\n'
+              'static inline struct selinux_state *ksu_fake_state(void)\n'
+              '{\n'
+              '\treturn fake_state.ss ? &fake_state : &selinux_state;\n'
+              '}\n'
+          )
+
+          for path in targets:
+              s = open(path, encoding='utf-8', errors='surrogateescape').read()
+              if 'static inline struct selinux_state *ksu_fake_state(void)' in s:
+                  print(f'{path}: already patched - skipping')
+                  continue
+
+              s = s.replace('&fake_state', 'ksu_fake_state()')
+
+              extern_decl = 'extern struct selinux_state fake_state;'
+              if s.count(extern_decl) != 1:
+                  sys.exit(f'::error::{path}: expected 1 "{extern_decl}", got {s.count(extern_decl)}')
+              s = s.replace(extern_decl, helper_block, 1)
+
+              open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+              print(f'{path}: patched fake_state -> ksu_fake_state()')
+          FAKE_STATE_EOF
+          grep -rn "ksu_fake_state" security/selinux/hooks.c security/selinux/selinuxfs.c
+          
           make O=out ARCH=arm64 olddefconfig
 
           echo "== Verificando que la configuración SUSFS esté activa =="
