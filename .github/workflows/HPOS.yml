@@ -1848,17 +1848,6 @@ jobs:
           set -euo pipefail
 
           echo "== slim54: avc oracle sellado — vivo/activo policydb en KSU entrar type para no root desbloquear fallo =="
-          # fundamento (hacker hacia): detected pasar por libselinux abrir/activar 
-          # API (avc oracle), no open policy archivo — hook ajustar usar sin interceptar. 
-          # ksud sepolicy patch /sys/fs/selinux/load repetir/pesado → vivo/activo policydb 
-          # ksu/ksu_file entrar type; stock sin este type → context cadena desbloquear 
-          # -EINVAL. avc_has_perm(untrusted_app, ksu_file, file, read): 
-          # stock = escribir access nodofallo (-EINVAL), KSU = desbloquear éxitodevuelve decidir 
-          # (allow/deny todos coincidencia). solución: slim19 retroportado de desbloquear función
-          # susfs_string_to_context_struct (uid>=10000 de access/context/
-          # setprocattr todo pasar por este) en, type KSU entrar lista → goto out
-          # → -EINVAL, y stock "type no en " semántica coherente. root no pasar por susfs
-          # filtroruta (ksud usuario libsepol patch y su en tiempo de ejecución sid no). 
           SVC="security/selinux/ss/services.c"
           test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
           python3 - "$SVC" <<'SLIM54ORACLE_EOF'
@@ -1870,58 +1859,75 @@ jobs:
               sys.exit(0)
 
           helper = (
-              '/* slim54: KSU-injected types (ksud libsepol reload via selinuxfs/load)\n'
-              ' * exist in the live policydb but not in any stock user-build policy.\n'
-              ' * Chunqiu avc oracle probes them with libselinux public API - a\n'
-              ' * successful lookup alone leaks the injection, because stock answers\n'
-              ' * -EINVAL for unknown types. Fail the string parse exactly as a stock\n'
-              ' * kernel would. Covers access/context/setprocattr queries for\n'
-              ' * uid>=10000 readers (whole susfs filter path); root untouched. */\n'
+              '#include <linux/cred.h> /* slim54: current_uid (idempotent) */\n\n'
+              '/* slim54: KSU-injected types parse-fail (-EINVAL) for app/shell readers\n'
+              ' * (uid>=10000 or shell 2000) so the libselinux avc oracle matches stock.\n'
+              ' * Root and system services remain untouched. */\n'
               'static bool slim54_ksu_type_hidden(const char *name)\n'
               '{\n'
-              'static const char * const hidden[] = {\n'
-              '"ksu", "ksu_file", "su", "su_file", "magisk", "magisk_file",\n'
-              '};\n'
-              'int i;\n'
-              'for (i = 0; i < ARRAY_SIZE(hidden); i++)\n'
-              'if (!strcmp(name, hidden[i]))\n'
-              'return true;\n'
-              'return false;\n'
-              '}\n'
+              '\tstatic const char * const hidden[] = {\n'
+              '\t\t"ksu", "ksu_file", "su", "su_file", "magisk", "magisk_file",\n'
+              '\t};\n'
+              '\tu32 uid = current_uid().val;\n'
+              '\tint i;\n'
               '\n'
+              '\tif (!(uid >= 10000 || uid == 2000))\n'
+              '\t\treturn false;\n'
+              '\tfor (i = 0; i < ARRAY_SIZE(hidden); i++)\n'
+              '\t\tif (!strcmp(name, hidden[i]))\n'
+              '\t\t\treturn true;\n'
+              '\treturn false;\n'
+              '}\n\n'
           )
 
-          # ancla1: retroportado de susfs_string_to_context_struct fijar (, original función
-          # no susfs_ antes) — helper en antes, lugar(es) #ifdef CONFIG_KSU_SUSFS dentro 
-          fn_anchor = 'static int susfs_string_to_context_struct(struct policydb *pol,'
-          n1 = s.count(fn_anchor)
-          if n1 != 1:
-              sys.exit('::error::anchor1 (susfs_string_to_context_struct def) hits=%d - NOT applied' % n1)
+          # 1) Elegir función destino: susfs_string_to_context_struct (2.3 backport) o string_to_context_struct (2.4+ / stock)
+          susfs_fn = 'static int susfs_string_to_context_struct(struct policydb *pol,'
+          stock_fn = 'static int string_to_context_struct(struct policydb *pol,'
+          if s.count(susfs_fn) == 1:
+              fn_anchor = susfs_fn
+              target_mode = 'susfs'
+          elif s.count(stock_fn) == 1:
+              fn_anchor = stock_fn
+              target_mode = 'stock'
+          else:
+              sys.exit('::error::anchor1 (string_to_context_struct def) not unique or missing')
+
           s = s.replace(fn_anchor, helper + fn_anchor, 1)
 
-          # ancla2: type consultar buscar después de susfs fijar línea(s) — original string_to_context_struct
-          # sin susfs_is_sus_type_rcu línea(s), dicho combinación. fijar en después: 
-          # scontextp en *p++ = 0 después es decir, como NUL de type. 
-          type_anchor = (
-              'typdatum = hashtab_search(pol->p_types.table, scontextp);\n'
-              'if (!typdatum || typdatum->attribute)\n'
-              'goto out;\n'
-              'if (likely(susfs_is_sus_type_rcu(typdatum->value)))\n'
-              'goto out;\n'
-          )
+          # 2) Bloque de búsqueda de tipo dentro de la función elegida
+          if target_mode == 'susfs':
+              type_anchor = (
+                  'typdatum = hashtab_search(pol->p_types.table, scontextp);\n'
+                  'if (!typdatum || typdatum->attribute)\n'
+                  'goto out;\n'
+                  'if (likely(susfs_is_sus_type_rcu(typdatum->value)))\n'
+                  'goto out;\n'
+              )
+              indent = ''
+          else:
+              type_anchor = (
+                  '\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n'
+                  '\tif (!typdatum || typdatum->attribute)\n'
+                  '\t\tgoto out;\n'
+              )
+              indent = '\t'
+
           n2 = s.count(type_anchor)
           if n2 != 1:
-              sys.exit('::error::anchor2 (susfs type lookup block) hits=%d - NOT applied' % n2)
-          s = s.replace(type_anchor, type_anchor + (
-              '/* slim54: stock has no KSU-injected types - unknown type must\n'
-              ' * parse-fail (-EINVAL), the avc oracle stays silent. */\n'
-              'if (slim54_ksu_type_hidden(scontextp))\n'
-              'goto out;\n'
-          ), 1)
+              sys.exit('::error::anchor2 (%s type lookup block) hits=%d - NOT applied' % (target_mode, n2))
+
+          inject = (
+              indent + '/* slim54: stock has no KSU-injected types - unknown type must\n'
+              + indent + ' * parse-fail (-EINVAL), the avc oracle stays silent. */\n'
+              + indent + 'if (slim54_ksu_type_hidden(scontextp))\n'
+              + indent + '\tgoto out;\n'
+          )
+          s = s.replace(type_anchor, type_anchor + inject, 1)
 
           open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
-          print('services.c: slim54 avc oracle seal applied (6 type names)')
+          print('services.c: slim54 avc oracle seal applied via %s path (6 type names)' % target_mode)
           SLIM54ORACLE_EOF
+
           grep -q 'slim54_ksu_type_hidden' "$SVC" \
             || { echo "::error::slim54 avc oracle seal patch failed"; exit 1; }
           N=$(grep -c 'slim54_ksu_type_hidden(scontextp)' "$SVC")
