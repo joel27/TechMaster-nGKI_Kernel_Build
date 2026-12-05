@@ -797,6 +797,12 @@ jobs:
           }
           }
           SUSTYPE_EOF
+          else
+            echo "-- fs/susfs.c sus_type hiding already present, skipping"
+          fi
+
+          if ! grep -q 'susfs_string_to_context_struct' security/selinux/ss/services.c; then
+            echo "-- backporting susfs_string_to_context_struct + avd helpers into services.c"
             cat >> security/selinux/ss/services.c <<'SUSAVD_EOF'
 
           /* sus_type hiding: backported from susfs4ksu gki-android15-6.6-dev (5.4 rwlock model) */
@@ -1013,22 +1019,23 @@ jobs:
           goto out;
           }
           SUSAVD_EOF
-            perl -0pi -e 's/security_context_to_sid\(&fake_state, buf, size, &sid, GFP_KERNEL\);/susfs_security_context_to_sid(buf, size, &sid, GFP_KERNEL);/; s/security_sid_to_context\(&fake_state, sid, &canon, &len\);/security_sid_to_context(&selinux_state, sid, &canon, &len);/; s/security_context_str_to_sid\(&fake_state, scon, &ssid, GFP_KERNEL\);/susfs_security_context_str_to_sid(scon, &ssid, GFP_KERNEL);/; s/security_context_str_to_sid\(&fake_state, tcon, &tsid, GFP_KERNEL\);/susfs_security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);/; s/security_compute_av_user\(&fake_state, ssid, tsid, tclass, &avd\);/susfs_security_compute_av_user(ssid, tsid, tclass, &avd);/; s/security_context_to_sid\(&fake_state, value, size,\s*&sid, GFP_KERNEL\);/susfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);/s' \
-              security/selinux/selinuxfs.c security/selinux/hooks.c
-            grep -q 'int susfs_add_sus_type(const char \*secctx' fs/susfs.c \
-              && grep -q 'int susfs_add_sus_avd_allowed_by_type(u32 s_type' fs/susfs.c \
-              && grep -q 'bool susfs_is_sus_type_rcu(u32 type_value)' fs/susfs.c \
-              && grep -q 'void susfs_spoof_avd_allowed_rcu' fs/susfs.c \
-              && grep -q 'void susfs_security_compute_av_user(u32 ssid' security/selinux/ss/services.c \
-              && grep -q 'susfs_string_to_context_struct' security/selinux/ss/services.c \
-              && grep -q 'susfs_security_context_to_sid(buf, size' security/selinux/selinuxfs.c \
-              && grep -q 'susfs_security_compute_av_user(ssid' security/selinux/selinuxfs.c \
-              && grep -q 'susfs_security_context_to_sid(value, size' security/selinux/hooks.c \
-              && ! grep -q 'security_compute_av_user(&fake_state' security/selinux/selinuxfs.c \
-              || { echo "::error::sus_type backport verification failed"; exit 1; }
           else
-            echo "-- sus_type backport already present, skipping"
+            echo "-- services.c susfs_string_to_context_struct already present, skipping"
           fi
+
+          perl -0pi -e 's/security_context_to_sid\(&fake_state, buf, size, &sid, GFP_KERNEL\);/susfs_security_context_to_sid(buf, size, &sid, GFP_KERNEL);/; s/security_sid_to_context\(&fake_state, sid, &canon, &len\);/security_sid_to_context(&selinux_state, sid, &canon, &len);/; s/security_context_str_to_sid\(&fake_state, scon, &ssid, GFP_KERNEL\);/susfs_security_context_str_to_sid(scon, &ssid, GFP_KERNEL);/; s/security_context_str_to_sid\(&fake_state, tcon, &tsid, GFP_KERNEL\);/susfs_security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);/; s/security_compute_av_user\(&fake_state, ssid, tsid, tclass, &avd\);/susfs_security_compute_av_user(ssid, tsid, tclass, &avd);/; s/security_context_to_sid\(&fake_state, value, size,\s*&sid, GFP_KERNEL\);/susfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);/s' \
+            security/selinux/selinuxfs.c security/selinux/hooks.c
+          grep -q 'int susfs_add_sus_type(const char \*secctx' fs/susfs.c \
+            && grep -q 'int susfs_add_sus_avd_allowed_by_type(u32 s_type' fs/susfs.c \
+            && grep -q 'bool susfs_is_sus_type_rcu(u32 type_value)' fs/susfs.c \
+            && grep -q 'void susfs_spoof_avd_allowed_rcu' fs/susfs.c \
+            && grep -q 'void susfs_security_compute_av_user(u32 ssid' security/selinux/ss/services.c \
+            && grep -q 'susfs_string_to_context_struct' security/selinux/ss/services.c \
+            && grep -q 'susfs_security_context_to_sid(buf, size' security/selinux/selinuxfs.c \
+            && grep -q 'susfs_security_compute_av_user(ssid' security/selinux/selinuxfs.c \
+            && grep -q 'susfs_security_context_to_sid(value, size' security/selinux/hooks.c \
+            && ! grep -q 'security_compute_av_user(&fake_state' security/selinux/selinuxfs.c \
+            || { echo "::error::sus_type backport verification failed"; exit 1; }
 
       - name: Seal reboot supercall oracle for non-root (slim55)
         working-directory: kernel
