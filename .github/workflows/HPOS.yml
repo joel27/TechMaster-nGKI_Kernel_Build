@@ -1216,6 +1216,79 @@ jobs:
           [ "$N" = "0" ] || { echo "::error::slim56 marker count=$N after revert (expected 0)"; exit 1; }
           echo "-- slim57: native string_to_context_struct fully restored (setprocattr/su chain stock again)"
 
+      - name: Seal native parse-path avc oracle for ksu/magisk only, su stays stock (slim56b)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim56b: native string_to_context_struct seal (ksu/ksu_file/magisk/magisk_file only) =="
+          # slim56 (reverted by slim57) sealed all 6 names on the NATIVE parse path,
+          # used whenever ksu_selinux_hide_running is off (SukiSU Nova default) and
+          # queries bypass the slim54 susfs-filtered clone entirely. That broke su:
+          # an app/shell (uid>=10000) legitimately parses the "su" type context
+          # mid-transition, before KernelSU finishes raising it to root - at the
+          # parse level that's identical to a Chunqiu probe for "su". ksu/ksu_file/
+          # magisk/magisk_file have no such legitimate uid>=10000 caller anywhere
+          # in the KSU flow, so sealing only those 4 here is safe; su/su_file stay
+          # on the live-vs-stock handling already built in slim58/59 selinuxfs.c.
+          SVC="security/selinux/ss/services.c"
+          test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
+          python3 - "$SVC" <<'SLIM56BSEAL_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim56b_native_parse_seal' in s:
+              print('slim56b native seal already present - skipping')
+              sys.exit(0)
+
+          helper = (
+              '/* slim56b_native_parse_seal: ksu/ksu_file/magisk/magisk_file have no\n'
+              ' * legitimate uid>=10000 caller (unlike su/su_file, needed mid-\n'
+              ' * transition for KernelSU elevation) - safe to seal on the NATIVE\n'
+              ' * parse path too, independent of ksu_selinux_hide_running state. */\n'
+              'static bool slim56b_native_type_hidden(const char *name)\n'
+              '{\n'
+              'static const char * const hidden[] = {\n'
+              '"ksu", "ksu_file", "magisk", "magisk_file",\n'
+              '};\n'
+              'int i;\n'
+              'for (i = 0; i < ARRAY_SIZE(hidden); i++)\n'
+              'if (!strcmp(name, hidden[i]))\n'
+              'return true;\n'
+              'return false;\n'
+              '}\n'
+              '\n'
+          )
+
+          fn_anchor = 'static int string_to_context_struct(struct policydb *pol,'
+          n0 = s.count(fn_anchor)
+          if n0 != 1:
+              sys.exit('::error::anchor0 (native string_to_context_struct def) hits=%d - NOT applied' % n0)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+
+          type_anchor = (
+              '\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n'
+              '\tif (!typdatum || typdatum->attribute)\n'
+              '\t\tgoto out;\n'
+          )
+          n1 = s.count(type_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (native type lookup block) hits=%d - NOT applied' % n1)
+          s = s.replace(type_anchor, type_anchor + (
+              '\tif (current_uid().val >= 10000 &&\n'
+              '\t    slim56b_native_type_hidden(scontextp))\n'
+              '\t\tgoto out;\n'
+          ), 1)
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('services.c: slim56b native parse-path seal applied (4 type names, su/su_file exempt)')
+          SLIM56BSEAL_EOF
+          grep -q 'slim56b_native_type_hidden' "$SVC" \
+            || { echo "::error::slim56b native seal patch failed"; exit 1; }
+          N=$(grep -c 'slim56b_native_type_hidden(scontextp)' "$SVC")
+          [ "$N" = "1" ] || { echo "::error::slim56b call-site count=$N (expected 1)"; exit 1; }
+          echo "-- slim56b: ksu/ksu_file/magisk/magisk_file now parse-fail on the native path too (uid>=10000); su/su_file left stock"
+
       - name: Seal avc-oracle nodes + stock-permission precheck (unprivileged callers get stock EACCES before any seal) + su-deny (slim59.4)
         working-directory: kernel
         run: |
