@@ -2758,9 +2758,26 @@ jobs:
           fn = 'int vfs_statfs(const struct path *path, struct kstatfs *buf)'
           if s.count(fn) != 1:
               sys.exit('::error::vfs_statfs definition not found in fs/statfs.c')
+          fn_idx = s.index(fn)
+          body_start = s.index('{', fn_idx)
+          depth = 0
+          i = body_start
+          while i < len(s):
+              if s[i] == '{':
+                  depth += 1
+              elif s[i] == '}':
+                  depth -= 1
+                  if depth == 0:
+                      break
+              i += 1
+          else:
+              sys.exit('::error::vfs_statfs body: unbalanced braces in fs/statfs.c')
+          body_end = i + 1
+          body = s[body_start:body_end]
           anchor = 'buf->f_flags = calculate_f_flags(path->mnt);'
-          if s.count(anchor) != 1:
-              sys.exit('::error::vfs_statfs anchor not found (%d hits) in fs/statfs.c' % s.count(anchor))
+          hits_in_fn = body.count(anchor)
+          if hits_in_fn != 1:
+              sys.exit('::error::vfs_statfs anchor not found (%d hits in vfs_statfs body, %d hits file-wide) in fs/statfs.c' % (hits_in_fn, s.count(anchor)))
           if '#include <linux/cred.h>' not in s:
               s = s.replace(fn, '#include <linux/cred.h>\n' + fn, 1)
           spoof = (
@@ -2771,7 +2788,25 @@ jobs:
               '\t\tbuf->f_type = %su;\n'
               '\t\tbuf->f_namelen = 255;\n'
               '\t}\n' % magic)
-          s = s.replace(anchor, anchor + spoof, 1)
+          # re-isolate the function body fresh (the #include shift above can move offsets)
+          fn_idx = s.index(fn)
+          body_start = s.index('{', fn_idx)
+          depth = 0
+          i = body_start
+          while i < len(s):
+              if s[i] == '{':
+                  depth += 1
+              elif s[i] == '}':
+                  depth -= 1
+                  if depth == 0:
+                      break
+              i += 1
+          body_end = i + 1
+          body = s[body_start:body_end]
+          if body.count(anchor) != 1:
+              sys.exit('::error::vfs_statfs anchor lost after include insertion (%d hits)' % body.count(anchor))
+          new_body = body.replace(anchor, anchor + spoof, 1)
+          s = s[:body_start] + new_body + s[body_end:]
           open(p, 'w').write(s)
           print('statfs spoof installed (overlay -> %s)' % magic)
           PYEOF
