@@ -1,4 +1,4 @@
-name: "Build Kernel with SukiSU Nova (Slim59.4 - precheck de permisos stock + sello avc-oracle + su-deny)"
+name: "Build Kernel with SukiSU Nova (TechMater🤖️)"
 
 on:
   workflow_dispatch:
@@ -1215,79 +1215,6 @@ jobs:
           N=$(grep -c 'slim56_native_parse_seal' "$SVC" || true)
           [ "$N" = "0" ] || { echo "::error::slim56 marker count=$N after revert (expected 0)"; exit 1; }
           echo "-- slim57: native string_to_context_struct fully restored (setprocattr/su chain stock again)"
-
-      - name: Seal native parse-path avc oracle for ksu/magisk only, su stays stock (slim56b)
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-
-          echo "== slim56b: native string_to_context_struct seal (ksu/ksu_file/magisk/magisk_file only) =="
-          # slim56 (reverted by slim57) sealed all 6 names on the NATIVE parse path,
-          # used whenever ksu_selinux_hide_running is off (SukiSU Nova default) and
-          # queries bypass the slim54 susfs-filtered clone entirely. That broke su:
-          # an app/shell (uid>=10000) legitimately parses the "su" type context
-          # mid-transition, before KernelSU finishes raising it to root - at the
-          # parse level that's identical to a Chunqiu probe for "su". ksu/ksu_file/
-          # magisk/magisk_file have no such legitimate uid>=10000 caller anywhere
-          # in the KSU flow, so sealing only those 4 here is safe; su/su_file stay
-          # on the live-vs-stock handling already built in slim58/59 selinuxfs.c.
-          SVC="security/selinux/ss/services.c"
-          test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
-          python3 - "$SVC" <<'SLIM56BSEAL_EOF'
-          import sys
-          p = sys.argv[1]
-          s = open(p, encoding='utf-8', errors='surrogateescape').read()
-          if 'slim56b_native_parse_seal' in s:
-              print('slim56b native seal already present - skipping')
-              sys.exit(0)
-
-          helper = (
-              '/* slim56b_native_parse_seal: ksu/ksu_file/magisk/magisk_file have no\n'
-              ' * legitimate uid>=10000 caller (unlike su/su_file, needed mid-\n'
-              ' * transition for KernelSU elevation) - safe to seal on the NATIVE\n'
-              ' * parse path too, independent of ksu_selinux_hide_running state. */\n'
-              'static bool slim56b_native_type_hidden(const char *name)\n'
-              '{\n'
-              'static const char * const hidden[] = {\n'
-              '"ksu", "ksu_file", "magisk", "magisk_file",\n'
-              '};\n'
-              'int i;\n'
-              'for (i = 0; i < ARRAY_SIZE(hidden); i++)\n'
-              'if (!strcmp(name, hidden[i]))\n'
-              'return true;\n'
-              'return false;\n'
-              '}\n'
-              '\n'
-          )
-
-          fn_anchor = 'static int string_to_context_struct(struct policydb *pol,'
-          n0 = s.count(fn_anchor)
-          if n0 != 1:
-              sys.exit('::error::anchor0 (native string_to_context_struct def) hits=%d - NOT applied' % n0)
-          s = s.replace(fn_anchor, helper + fn_anchor, 1)
-
-          type_anchor = (
-              '\ttypdatum = hashtab_search(pol->p_types.table, scontextp);\n'
-              '\tif (!typdatum || typdatum->attribute)\n'
-              '\t\tgoto out;\n'
-          )
-          n1 = s.count(type_anchor)
-          if n1 != 1:
-              sys.exit('::error::anchor1 (native type lookup block) hits=%d - NOT applied' % n1)
-          s = s.replace(type_anchor, type_anchor + (
-              '\tif (current_uid().val >= 10000 &&\n'
-              '\t    slim56b_native_type_hidden(scontextp))\n'
-              '\t\tgoto out;\n'
-          ), 1)
-
-          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
-          print('services.c: slim56b native parse-path seal applied (4 type names, su/su_file exempt)')
-          SLIM56BSEAL_EOF
-          grep -q 'slim56b_native_type_hidden' "$SVC" \
-            || { echo "::error::slim56b native seal patch failed"; exit 1; }
-          N=$(grep -c 'slim56b_native_type_hidden(scontextp)' "$SVC")
-          [ "$N" = "1" ] || { echo "::error::slim56b call-site count=$N (expected 1)"; exit 1; }
-          echo "-- slim56b: ksu/ksu_file/magisk/magisk_file now parse-fail on the native path too (uid>=10000); su/su_file left stock"
 
       - name: Seal avc-oracle nodes + stock-permission precheck (unprivileged callers get stock EACCES before any seal) + su-deny (slim59.4)
         working-directory: kernel
@@ -3997,6 +3924,144 @@ jobs:
           CEOF
           gcc -O2 -o /tmp/slim38_sanitize_test /tmp/slim38_sanitize_test.c && /tmp/slim38_sanitize_test
           grep -n 'slim38_sanitize' scripts/kallsyms.c
+      - name: Integrate NoMount (kernel-side)
+        working-directory: kernel
+        env:
+          NOMOUNT_PIN: v2.3.1
+        run: |
+          set -euo pipefail
+
+          echo "== NoMount: integrando ${NOMOUNT_PIN} en el arbol del kernel =="
+          cat > /tmp/nomount_setup.sh <<'NOMOUNT_SETUP_EOF'
+          #!/bin/sh
+          set -eu
+
+          GKI_ROOT=$(pwd)
+          REPO_URL="https://github.com/maxsteeel/nomount"
+          REPO_DIR="$GKI_ROOT/NoMount"
+
+          display_usage() {
+              echo "Usage: $0 [--cleanup | <commit-or-tag>]"
+              echo "  --cleanup:             Cleans up previous modifications made by the script (doesn't revert in-kernel patches)."
+              echo "  <commit-or-tag>:       Sets up or updates NoMount to specified tag or commit."
+              echo "  -h, --help:            Displays this usage information."
+              echo "  (no args):             Sets up or updates NoMount environment to the latest tagged version."
+          }
+
+          initialize_variables() {
+              if [ -d "$GKI_ROOT/fs" ]; then
+                   FS_DIR="$GKI_ROOT/fs"
+              elif [ -d "$GKI_ROOT/common/fs" ]; then
+                   FS_DIR="$GKI_ROOT/common/fs"
+              else
+                   echo '[ERROR] "fs/" directory not found. Are you at the root of the kernel tree?'
+                   exit 127
+              fi
+
+              FS_MAKEFILE="$FS_DIR/Makefile"
+              FS_KCONFIG="$FS_DIR/Kconfig"
+          }
+
+          perform_cleanup() {
+              echo "[+] Cleaning up NoMount..."
+
+              if [ -L "$FS_DIR/nomount" ]; then
+                  rm "$FS_DIR/nomount"
+                  echo "[-] Symlink removed."
+              fi
+
+              if grep -q "nomount" "$FS_MAKEFILE"; then
+                  sed -i '/nomount/d' "$FS_MAKEFILE"
+                  echo "[-] Makefile reverted."
+              fi
+
+              if grep -q "fs/nomount/Kconfig" "$FS_KCONFIG"; then
+                  sed -i '/fs\/nomount\/Kconfig/d' "$FS_KCONFIG"
+                  echo "[-] Kconfig reverted."
+              fi
+
+              if [ -d "$REPO_DIR" ]; then
+                  rm -rf "$REPO_DIR"
+                  echo "[-] NoMount directory deleted."
+              fi
+
+              echo "[+] Cleanup complete."
+          }
+
+          setup_nomount() {
+              echo "[+] Setting up NoMount..."
+
+              if [ ! -d "$REPO_DIR" ]; then
+                  git clone "$REPO_URL" "$REPO_DIR"
+                  echo "[+] Repository cloned."
+              fi
+
+              cd "$REPO_DIR"
+
+              git reset --hard HEAD --quiet
+              if [ -z "${1-}" ]; then
+                  git checkout dev --quiet 2>/dev/null || git checkout master --quiet 2>/dev/null
+                  git pull --quiet
+                  echo "[-] Checked out and updated default branch."
+              else
+                  git fetch --all --tags --quiet
+                  git checkout "$1" --quiet
+                  echo "[-] Checked out specific target: $1"
+              fi
+
+              cd "$FS_DIR"
+              ln -sfn "$(realpath --relative-to="$FS_DIR" "$REPO_DIR/kernel/src")" "nomount"
+              echo "[+] Symlink created (fs/nomount -> kernel/src)."
+
+              if ! grep -q "nomount" "$FS_MAKEFILE"; then
+                  printf "\nobj-\$(CONFIG_NOMOUNT) += nomount/\n" >> "$FS_MAKEFILE"
+                  echo "[+] Modified fs/Makefile."
+              fi
+
+              if grep -q 'source "fs/nomount/Kconfig"' "$FS_KCONFIG"; then
+                  echo "[-] Kconfig already modified."
+              else
+                  awk '
+                      /^endmenu/ { last_match = NR }
+                      { lines[NR] = $0 }
+                      END {
+                          for (i = 1; i <= NR; i++) {
+                              if (i == last_match) print "source \"fs/nomount/Kconfig\""
+                              print lines[i]
+                          }
+                      }
+                  ' "$FS_KCONFIG" > "$FS_KCONFIG.tmp" && mv "$FS_KCONFIG.tmp" "$FS_KCONFIG"
+                  echo "[+] Modified fs/Kconfig."
+              fi
+
+              echo '[+] NoMount Setup Done!'
+          }
+
+          if [ "$#" -eq 0 ]; then
+              initialize_variables
+              setup_nomount
+          elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+              display_usage
+          elif [ "$1" = "--cleanup" ]; then
+              initialize_variables
+              perform_cleanup
+          else
+              initialize_variables
+              setup_nomount "$@"
+          fi
+          NOMOUNT_SETUP_EOF
+          chmod +x /tmp/nomount_setup.sh
+          /tmp/nomount_setup.sh "$NOMOUNT_PIN"
+
+          test -L fs/nomount || { echo "::error::fs/nomount symlink missing after setup"; exit 1; }
+          test -f fs/nomount/Kconfig || { echo "::error::fs/nomount/Kconfig missing (broken symlink target?)"; exit 1; }
+          grep -q 'CONFIG_NOMOUNT' fs/Makefile \
+            || { echo "::error::fs/Makefile missing NOMOUNT obj line"; exit 1; }
+          grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig \
+            || { echo "::error::fs/Kconfig missing nomount source line"; exit 1; }
+          echo "NoMount: $(git -C NoMount log -1 --format='%h %s') (pinned ${NOMOUNT_PIN})"
+          echo "-- NoMount wired: fs/nomount -> NoMount/kernel/src, CONFIG_NOMOUNT ready to enable"
+
       - name: Configure Kernel (full SUSFS features)
         working-directory: kernel
         run: |
@@ -4047,6 +4112,7 @@ jobs:
             --enable  PSTORE \
             --enable  PSTORE_RAM \
             --enable  PSTORE_CONSOLE \
+            --enable  NOMOUNT \
             --disable KSU_SUSFS_PRIORITY_UID_FILTER \
             --disable KPM \
             --disable KSU_DEBUG \
@@ -4653,6 +4719,7 @@ jobs:
           done
 
       - name: Build Kernel
+        id: build
         working-directory: kernel
         env:
           KBUILD_BUILD_TIMESTAMP: ${{ inputs.kbuild_build_timestamp }}
@@ -4816,7 +4883,7 @@ jobs:
           cat > anykernel.sh <<'AK3'
 
           properties() { '
-          kernel.string=SukiSU Nova slim57 (entry-node avc-oracle seal + su-chain restore + reboot-oracle seal + adb-path existence ENOENT + full-channel stat-ino + getdents d_ino normalization + sysctl stealth + statx symmetry + banner unification build) for Xiaomi 11 Ultra / Pro (star)
+          kernel.string=Tech Kernel for Mi11 Ultra (Star) by Tech Master
           do.devicecheck=0
           do.modules=0
           do.systemless=1
@@ -4840,15 +4907,113 @@ jobs:
           PATCH_VBMETA_FLAG=auto;
 
           . tools/ak3-core.sh;
+          [ -n "$AKHOME" ] || AKHOME="${home:-$PWD}"; # AK3 antiguo usa $home
+
+          # Analiza la imagen que se va a instalar (la del zip) y detecta KSU/SUSFS.
+          # Metodo "config": lee la .config embebida (CONFIG_IKCONFIG). Si la imagen
+          # no trae config (o el grep del recovery no soporta -b), cae a busqueda de cadenas.
+          ak_scan_kernel() {
+            _img="$1"; _mode="${2:-auto}";
+            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_RELEASE=""; AK_SUSFS_N=0;
+            [ -f "$_img" ] || return 1;
+            _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
+            _raw="$_img";
+            if [ "$(head -c 2 "$_img" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+              zcat "$_img" > "$_tmp/raw" 2>/dev/null || gzip -dc "$_img" > "$_tmp/raw" 2>/dev/null;
+              [ -s "$_tmp/raw" ] && _raw="$_tmp/raw";
+            fi;
+            AK_RELEASE=$(LC_ALL=C grep -a -m1 -o 'Linux version [^ ]*' "$_raw" 2>/dev/null | head -n1 | sed 's/^Linux version //');
+            if [ "$_mode" != "cadenas" ]; then
+              _off=$(LC_ALL=C grep -abo 'IKCFG_ST' "$_raw" 2>/dev/null | head -n1 | cut -d: -f1);
+              case "$_off" in ''|*[!0-9]*) _off="" ;; esac;
+              if [ -n "$_off" ]; then
+                tail -c +$((_off + 9)) "$_raw" 2>/dev/null | zcat > "$_tmp/config" 2>/dev/null;
+                if grep -q '^CONFIG_' "$_tmp/config" 2>/dev/null; then
+                  AK_METHOD=config;
+                  if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
+                  if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
+                  AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
+                fi;
+              fi;
+            fi;
+            if [ "$AK_METHOD" = "ninguno" ] && [ "$_mode" != "config" ]; then
+              AK_METHOD=cadenas;
+              if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
+              if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
+            fi;
+            rm -rf "$_tmp" 2>/dev/null;
+            return 0;
+          }
+          # Valor de kernel-info.txt (lo genera el paso de empaquetado). Solo se usa
+          # si el sha256 de la Image del zip coincide con el de kernel-info.txt.
+          ak_info() { sed -n "s/^$1=//p" "$AKHOME/kernel-info.txt" 2>/dev/null | head -n1; }
+          ak_find_kernel() {
+            for _f in Image Image.gz Image.gz-dtb Image-dtb Image.lz4 zImage; do
+              if [ -f "$AKHOME/$_f" ]; then echo "$AKHOME/$_f"; return 0; fi;
+            done;
+            return 1;
+          }
+          ak_show_features() {
+            _k=$(ak_find_kernel) || { ui_print "- [!] No se encontro la imagen del kernel en el zip"; return 1; };
+            ui_print "- [*] Analizando la imagen del kernel a instalar...";
+            ak_scan_kernel "$_k";
+            if [ "$AK_METHOD" = "ninguno" ]; then
+              ui_print "- [!] No se pudo analizar la imagen";
+              return 1;
+            fi;
+            ui_print "- [i] Kernel: ${AK_RELEASE:-desconocido}";
+            _want=$(ak_info image_sha256); _have="";
+            if [ -n "$_want" ]; then _have=$(sha256sum "$_k" 2>/dev/null | cut -d' ' -f1); fi;
+            _verified=0; if [ -n "$_want" ] && [ "$_want" = "$_have" ]; then _verified=1; fi;
+            if [ "$AK_KSU" = 1 ]; then
+              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info ksu_name);
+              ui_print "- [+] KernelSU detectado${_n:+ ($_n)}";
+            else
+              ui_print "- [-] KernelSU no detectado";
+            fi;
+            if [ "$AK_SUSFS" = 1 ]; then
+              _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones activas";
+              ui_print "- [+] SUSFS detectado${_o:+ ($_o)}";
+            else
+              ui_print "- [-] SUSFS no detectado";
+            fi;
+            if [ -n "$_want" ] && [ "$_verified" = 0 ]; then
+              ui_print "- [!] kernel-info.txt no corresponde a esta imagen: se omite el nombre de KSU";
+            fi;
+          }
 
           split_boot;
+
+          ak_show_features;
 
           flash_boot;
           AK3
 
           chmod +x anykernel.sh
-          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip" ./*
-          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip"
+
+          # kernel-info.txt: nombre real de esta compilacion. anykernel.sh solo lo
+          # muestra si el sha256 coincide con el de la Image empaquetada en el zip.
+          KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${{ env.KERNEL_DIR }}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
+          {
+            echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
+            [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
+          } > kernel-info.txt
+          echo "-- kernel-info.txt --"; cat kernel-info.txt
+
+          # Autoprueba: misma funcion que usara el zip, ejecutada sobre la Image real.
+          echo "-- Autoprueba de deteccion sobre la Image --"
+          for m in config cadenas; do
+            (
+              set +e +o pipefail
+              . <(sed -n '/^          ak_scan_kernel() {/,/^          }$/p' anykernel.sh | sed 's/^          //')
+              ak_scan_kernel ./Image.gz "$m"
+              echo "metodo $m -> usado=$AK_METHOD ksu=$AK_KSU susfs=$AK_SUSFS release=$AK_RELEASE"
+              [ "$AK_KSU" = 1 ] || echo "::warning::deteccion de KSU por '$m' dio 0 en un build KSU-Susfs; revisar marcadores de ak_scan_kernel"
+            )
+          done
+
+          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
+          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip"
           UB=$(unzip -l "$AKZIP" | grep -c 'META-INF/com/google/android/update-binary' || true)
           IMGZ=$(unzip -l "$AKZIP" | grep -cE '[ /]Image\.gz' || true)
           GITN=$(unzip -l "$AKZIP" | grep -c '\.git/' || true)
@@ -4860,8 +5025,78 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: star-SukiSU-Nova-slim594
-          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip
+          name: Star-SukiSU-Nova-Tech
+          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
+
+      - name: Compilation report (always runs, success or failure)
+        id: report
+        if: ${{ always() }}
+        working-directory: kernel
+        env:
+          JOB_STATUS: ${{ job.status }}
+          O_BUILD: ${{ steps.build.outcome }}
+        shell: bash {0}
+        run: |
+          B="build.log"
+          R="build-report.txt"
+          case "$JOB_STATUS" in
+            success)   RES="EXITO" ;;
+            cancelled) RES="CANCELADO" ;;
+            *)         RES="FALLO" ;;
+          esac
+          {
+            echo "===== SukiSU Nova Tech (star) - informe de compilacion ====="
+            echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
+            echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
+            echo "Defconfig: ${{ env.DEFCONFIG_NAME }}"
+            if [ -f out/include/config/kernel.release ]; then
+              echo "KERNELRELEASE: $(cat out/include/config/kernel.release)"
+            fi
+            echo
+            if [ -f "$B" ]; then
+              echo "--- Compilacion ---"
+              echo "warnings: $(grep -c ' warning: ' "$B" || true)  | errores: $(grep -c -E ' error: |\*\*\* ' "$B" || true)"
+              echo "Warnings por tipo (top 12):"
+              grep ' warning: ' "$B" | sed -nE 's/.*\[(-W[A-Za-z0-9=_+-]+)\]$/\1/p' | sort | uniq -c | sort -rn | head -n 12
+              echo
+              echo "SukiSU-Nova version detectada: $(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "$B" || echo 'no encontrada')"
+              echo "ccache:"
+              grep -E 'cache hit|cache miss|Hits:|Misses:|Cacheable calls' "$B" | tail -n 6 || true
+            else
+              echo "(no hay build.log: no se llego a compilar)"
+            fi
+            if [ -f out/arch/arm64/boot/Image ]; then
+              echo
+              echo "Image: $(stat -c %s out/arch/arm64/boot/Image) bytes"
+            fi
+            if [ "$JOB_STATUS" != "success" ] && [ -f "$B" ]; then
+              echo
+              echo "--- Errores detectados (max 60) ---"
+              grep -n -i -E 'error:|\*\*\* |undefined (reference|symbol)|fatal error|ld\.lld: error|clang(-[0-9]+)?: error|no space left|cannot allocate memory|Hunk #[0-9]+ FAILED' "$B" | head -n 60 || true
+              echo
+              echo "--- Ultimas 150 lineas de build.log ---"
+              tail -n 150 "$B"
+            fi
+          } > "$R" 2>&1
+          {
+            echo "### $RES - SukiSU Nova Tech (star)"
+            echo
+            echo '```'
+            head -n 80 "$R"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: Star-SukiSU-Nova-Tech-slim594-build-log
+          path: |
+            kernel/build.log
+            kernel/build-report.txt
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Optional Release (publishes on every manual build)
         if: inputs.publish_release == 'true'
@@ -4907,7 +5142,7 @@ jobs:
           - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
           RELEASE_EOF
 
-          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip 2>/dev/null | head -1 || true)
+          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
           test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
           echo "-- releasing $TAG  ($ZIP)"
 
