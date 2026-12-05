@@ -3640,7 +3640,7 @@ jobs:
               return m.group(1) + pat_susfs.sub('rsy_', pat_ksu.sub('rsx_', m.group(2))) + m.group(3)
 
           def tokenize(s):
-          """C / / """
+              """C / / """
               out, lits = [], []
               i, n = 0, len(s)
               CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
@@ -3707,7 +3707,7 @@ jobs:
               return inc_pat.sub(_fix_inc, s2)
 
           def strip_code(s):
-          """ """
+              """ """
               out = []
               i, n = 0, len(s)
               CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
