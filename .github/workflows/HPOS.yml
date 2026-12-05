@@ -3220,33 +3220,54 @@ jobs:
           MAGIC="${{ inputs.fake_fs_magic || '0xEF53' }}"
           python3 - "$MAGIC" <<'PYEOF'
           import re, sys
+
           magic = sys.argv[1].strip()
           if not re.fullmatch(r'0x[0-9a-fA-F]{1,8}', magic):
               sys.exit('::error::fake_fs_magic must look like 0xEF53 (got %r)' % magic)
+
           p = 'fs/statfs.c'
-          s = open(p).read()
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
           if 'slim23: overlay statfs spoof' in s:
               print('statfs spoof already present - skipping')
               sys.exit(0)
-          fn = 'int vfs_statfs(const struct path *path, struct kstatfs *buf)'
-          if s.count(fn) != 1:
-              sys.exit('::error::vfs_statfs definition not found in fs/statfs.c')
+
+          fn_sig = 'int vfs_statfs(const struct path *path, struct kstatfs *buf)'
+          if s.count(fn_sig) != 1:
+              sys.exit('::error::vfs_statfs definition not found or ambiguous (%d hits) in fs/statfs.c' % s.count(fn_sig))
+
           anchor = 'buf->f_flags = calculate_f_flags(path->mnt);'
-          if s.count(anchor) != 1:
-              sys.exit('::error::vfs_statfs anchor not found (%d hits) in fs/statfs.c' % s.count(anchor))
+          start_idx = s.index(fn_sig)
+          next_fn = re.search(r'\n[a-zA-Z_][\w\s\*]+\([^;]*\)\s*\n\{', s[start_idx + len(fn_sig):])
+          end_idx = (start_idx + len(fn_sig) + next_fn.start()) if next_fn else len(s)
+
+          fn_body = s[start_idx:end_idx]
+          hits = fn_body.count(anchor)
+          if hits < 1:
+              sys.exit('::error::vfs_statfs anchor not found (0 hits) in fs/statfs.c')
+
           if '#include <linux/cred.h>' not in s:
-              s = s.replace(fn, '#include <linux/cred.h>\n' + fn, 1)
+              s = s.replace(fn_sig, '#include <linux/cred.h>\n' + fn_sig, 1)
+              start_idx = s.index(fn_sig)
+              next_fn = re.search(r'\n[a-zA-Z_][\w\s\*]+\([^;]*\)\s*\n\{', s[start_idx + len(fn_sig):])
+              end_idx = (start_idx + len(fn_sig) + next_fn.start()) if next_fn else len(s)
+              fn_body = s[start_idx:end_idx]
+
           spoof = (
               '\n\t/* slim23: overlay statfs spoof - report the underlying fs type\n'
               '\t * to unprivileged readers instead of OVERLAYFS_SUPER_MAGIC. */\n'
               '\tif (!error && buf->f_type == 0x794c7630u &&\n'
-              '\t    (current_uid().val >= 10000 || current_uid().val == 2000)) {\n'
+              '\t\t(current_uid().val >= 10000 || current_uid().val == 2000)) {\n'
               '\t\tbuf->f_type = %su;\n'
               '\t\tbuf->f_namelen = 255;\n'
-              '\t}\n' % magic)
-          s = s.replace(anchor, anchor + spoof, 1)
-          open(p, 'w').write(s)
-          print('statfs spoof installed (overlay -> %s)' % magic)
+              '\t}\n' % magic
+          )
+
+          last_pos = fn_body.rfind(anchor)
+          new_fn_body = fn_body[:last_pos] + anchor + spoof + fn_body[last_pos + len(anchor):]
+          s = s[:start_idx] + new_fn_body + s[end_idx:]
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('statfs spoof installed (overlay -> %s, anchor hits in vfs_statfs=%d)' % (magic, hits))
           PYEOF
           grep -q 'slim23: overlay statfs spoof' fs/statfs.c \
             || { echo "::error::statfs spoof not applied"; exit 1; }
