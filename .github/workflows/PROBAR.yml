@@ -1,1178 +1,2091 @@
-# =====================================================================
-#  Xiaomi 11U (star) — HyperOS · workflow HÍBRIDO
-#  Repo: joel27/android_kernel_xiaomi_sm8350-hyperos (HyperOS 1-4 · A14-17)
-#
-#  Estilo Xiaomi 11 : bloque env declarativo, workflow_call + workflow_dispatch,
-#                     acción compartida build-env, carpeta device_kernel,
-#                     parches opcionales por bandera, nombres de artifacts.
-#  Funciones HyperOS: root_mode (KSU-Susfs / KSU / Vanilla), BakaSU al último
-#                     commit, NoMount con verificación y reversión, símbolos
-#                     SELinux, headers UAPI, versión sin -dirty, ccache, merge
-#                     QGKI, anykernel.sh que detecta KSU/SUSFS/NoMount, informe.
-#
-#  build-ready NO se usa: su paso "Cleaned KernelSU and Hook" limpia el KernelSU y los
-#  hooks que el repo HyperOS ya trae, y "Set KernelSU" instala otro. El kernel se baja
-#  con actions/checkout (rama, tag o commit) en device_kernel, con sus submódulos.
-# =====================================================================
-name: MI 11U — HyperOS2-4 (PRUEBA)
-run-name: "11U HyperOS · ${{ inputs.root_mode }} · ${{ inputs.kernel_ref }} · ${{ inputs.defconfig }}"
+name: "Build Kernel with SukiSU Nova (Slim59.4 - precheck de permisos stock + sello avc-oracle + su-deny)"
 
 on:
-  workflow_call:
-    inputs:
-      kernel_ref:
-        description: "Rama o tag del repo HyperOS"
-        type: string
-        default: "HOS4-A17"
-      defconfig:
-        description: "Defconfig (ruta dentro de arch/arm64/configs)"
-        type: string
-        default: "vendor/star_defconfig"
-      root_mode:
-        description: "KSU-Susfs (BakaSU + SUSFS) / KSU (BakaSU sin SUSFS) / Vanilla (sin root)"
-        type: string
-        default: "KSU-Susfs"
-      merge_qgki:
-        description: "Mezclar star_QGKI.config y xiaomi_QGKI.config sobre el defconfig"
-        type: boolean
-        default: false
-      lite_build:
-        description: "Compilar ligero (sin LTO/CFI)"
-        type: boolean
-        default: true
-      ksu_latest:
-        description: "Mover KernelSU (BakaSU) al último commit de su rama principal (si no, el commit fijado)"
-        type: boolean
-        default: true
-      nomount:
-        description: "Integrar NoMount (setup.sh de maxsteeel/nomount)"
-        type: boolean
-        default: true
-      nomount_ref:
-        description: "Tag, rama o commit de NoMount (vacío = último tag)"
-        type: string
-        default: ""
-      nomount_required:
-        description: "Fallar si NoMount no se aplica limpio (si no, se compila sin él)"
-        type: boolean
-        default: false
-      headers_preinit:
-        description: "Generar headers UAPI antes de compilar (para el preinit de BakaSU)"
-        type: boolean
-        default: true
   workflow_dispatch:
     inputs:
-      kernel_ref:
-        description: "Rama o tag del repo HyperOS"
-        type: string
-        default: "HOS4-A17"
-      defconfig:
-        description: "Defconfig (ruta dentro de arch/arm64/configs)"
-        type: string
-        default: "vendor/star_defconfig"
-      root_mode:
-        description: "Tipo de kernel: KSU-Susfs (BakaSU + SUSFS) / KSU (BakaSU sin SUSFS) / Vanilla (sin root)"
+      reboot_gate:
+        description: "Habilitar compuerta fd en sys_reboot supercall (anti-sondeo; desactivar si hay bootloop)"
+        required: false
+        default: "true"
         type: choice
         options:
-          - KSU-Susfs
-          - KSU
-          - Vanilla
-        default: KSU-Susfs
-      merge_qgki:
-        description: "Mezclar star_QGKI.config y xiaomi_QGKI.config sobre el defconfig"
-        type: boolean
-        default: false
-      lite_build:
-        description: "Compilar ligero (sin LTO/CFI)"
-        type: boolean
-        default: true
-      ksu_latest:
-        description: "Mover KernelSU (BakaSU) al último commit de su rama principal (si no, el commit fijado)"
-        type: boolean
-        default: true
-      nomount:
-        description: "Integrar NoMount (setup.sh de maxsteeel/nomount)"
-        type: boolean
-        default: true
-      nomount_ref:
-        description: "Tag, rama o commit de NoMount (vacío = último tag)"
+          - "true"
+          - "false"
+      obfuscate_symbols:
+        description: "Ofuscacion de simbolos kallsyms (anti-sondeo; desactivar si falla la compilacion de preinit runner)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      restrict_dmesg:
+        description: "slim11: dmesg_restrict=1 limita lectura de logs del kernel a apps (por defecto desactivado)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      probe_log:
+        description: "slim22: registrar sondeos en reboot en dmesg (diagnostico; por defecto desactivado)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      fake_fs_magic:
+        description: "slim23: sistema de archivos simulado para overlayfs (por defecto 0xEF53=ext4; usar 0xE0F5E1E2 si /system es erofs)"
+        required: false
+        default: "0xEF53"
         type: string
+      camouflage_default_mode:
+        description: "slim38: modo por defecto de camuflaje de sondeos (con hide_procs=false se fuerza 80)"
+        required: false
+        default: "1"
+        type: choice
+        options:
+          - "0"
+          - "1"
+          - "5"
+          - "7"
+          - "13"
+          - "15"
+          - "17"
+          - "33"
+          - "49"
+          - "80"
+          - "81"
+      boot_opt:
+        description: "Optimizacion de arranque (desactiva INIT_ON_ALLOC, SCHEDSTATS y DEBUG_INFO)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      kbuild_build_timestamp:
+        description: "slim49: fecha unificada en uname -v y /proc/version (debe coincidir con el spoof del gestor SukiSU)"
+        required: false
+        default: "Mon Mar 20 12:57:12 UTC 2023"
+        type: string
+      hide_procs:
+        description: "slim34: ocultar procesos daemon en /proc (false=renombrar comm; true=ocultar+ESRCH)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      daemon_comm:
+        description: "slim34: nombre comm alias para ksud (<=15 bytes, por defecto vendor.audio)"
+        required: false
+        default: "vendor.audio"
+        type: string
+      uid_mask_uids:
+        description: "slim44/45: lista de UIDs ocultos separados por comas (vacio=desactivado)"
+        required: false
+        default: "10031,10121,10188,10227,10245,10340,10343,10344,10351,10367,10369,10371,10373,10375,10377,10379,10390,10392,10395,10405,10408,10417,10429,10445"
+      local_tmp_spoof_ino:
+        description: "slim50/52: inodo reportado en stat/fstat/getdents para /data/local/tmp (stock 5680)"
+        required: false
+        default: "5680"
+        type: string
+      local_spoof_ino:
+        description: "slim52: inodo reportado en stat/fstat/getdents para /data/local (5679, distinto de tmp)"
+        required: false
+        default: "5679"
+        type: string
+      publish_release:
+        description: "slim33: publicar GitHub Release al finalizar"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      nomount_enable:
+        description: "Integrar NoMount (maxsteeel/nomount, mount-hiding complementario a SUSFS)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      nomount_ref:
+        description: "Tag, rama o commit de NoMount (vacio = rama por defecto del propio setup.sh)"
+        required: false
         default: ""
+        type: string
       nomount_required:
-        description: "Fallar si NoMount no se aplica limpio (si no, se compila sin él)"
-        type: boolean
-        default: false
-      headers_preinit:
-        description: "Generar headers UAPI antes de compilar (para el preinit de BakaSU)"
-        type: boolean
-        default: true
-
-permissions:
-  contents: read
+        description: "Fallar el build si NoMount no se integra limpio (si no, se compila sin el)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
 
 env:
-  # ── Device env ──────────────────────────────────────────────────────
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  DEVICE_NAME: "xiaomi_11U"
-  DEVICE_CODENAME: "star"
-
-  # Las acciones compartidas las leen; la compilación de este workflow va inline
-  CUSTOM_CMDS: "CLANG_TRIPLE=aarch64-linux-gnu-"
-  EXTRA_CMDS: 'LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
-
-  # ── Entradas del formulario → variables (los valores por defecto están en `on:`) ──
-  KERNEL_REPO: "joel27/android_kernel_xiaomi_sm8350-hyperos"
-  KERNEL_SOURCE: "https://github.com/joel27/android_kernel_xiaomi_sm8350-hyperos.git"
-  KERNEL_BRANCH: "${{ inputs.kernel_ref }}"
-  DEFCONFIG_NAME: "${{ inputs.defconfig }}"
-  ROOT_MODE: "${{ inputs.root_mode }}"
-  BUILD_OTHER_CONFIG: "${{ inputs.merge_qgki }}"
-  LITE_BUILD: "${{ inputs.lite_build }}"
-  KSU_LATEST: "${{ inputs.ksu_latest }}"
-  NOMOUNT_ENABLE: "${{ inputs.nomount }}"
-  NOMOUNT_REF: "${{ inputs.nomount_ref }}"
-  NOMOUNT_REQUIRED: "${{ inputs.nomount_required }}"
-  HEADERS_PREINIT: "${{ inputs.headers_preinit }}"
-  SUSFS_ENABLE: "${{ inputs.root_mode == 'KSU-Susfs' }}"
-
-  # ── Toolchain ───────────────────────────────────────────────────────
-  CLANG_SOURCE: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz"
-  CLANG_BRANCH: ""
-
-  GCC_GNU: false
-  GCC_64_SOURCE: "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9.git"
-  GCC_64_BRANCH: "android12L-release"
-  GCC_32_SOURCE: "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9.git"
-  GCC_32_BRANCH: "android12L-release"
-
-  # ── Defconfig ───────────────────────────────────────────────────────
-  DEFCONFIG_SOURCE: ""
-  DEFCONFIG_ORIGIN_IMAGE: ""
-  DEFCONFIG_FROM_BOOT: false
-  MERGE_CONFIG_FILES: "vendor/star_QGKI.config,vendor/xiaomi_QGKI.config"
-
-  # ── KernelSU: el repo HyperOS lo trae como submódulo (BakaSU); aquí no se descarga nada.
-  #    Mismos valores que el workflow 11U, por si los lee alguna acción compartida. ──
-  KERNELSU_SOURCE: ""
-  KERNELSU_BRANCH: ""
-  KERNELSU_AUTO_GET: "true"
-  KERNELSU_AUTO_FORK: "bakasu"
-  KERNELSU_METHOD: "shell"
-  KERNELSU_SUS_PATCH: "false"
-  REQUIRE_KSU: "true"
-
-  # SUSFS/hooks ya vienen integrados en el repo HyperOS: no se aplican parches externos
-  SUSFS_FIXED: true
-  PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
-  PATCHES_BRANCH: "mi_kernel"
-  SUSFS_FOLDER_FIXED: "mi11_evox_a16"
-  SUSFS_PATCH_FIXED: "susfs_fixed"
-  SKIP_PATCH: "true"
-  HOOK_METHOD: "syscall"
-  KERNEL_PATCH: "false"
-
-  # Opciones de root según root_mode (siempre sin hooks de tracepoint, para evitar errores GKI)
-  # KSU-Susfs: BakaSU con SUSFS (hooks inline)
-  KSU_OPTS_SUSFS: >-
-    -e KSU -d KSU_TRACEPOINT_HOOK -d KSU_MANUAL_HOOK
-    -e KSU_SUSFS -e KSU_SUSFS_SUS_PATH -e KSU_SUSFS_SUS_MOUNT -e KSU_SUSFS_SUS_KSTAT
-    -e KSU_SUSFS_SPOOF_UNAME -e KSU_SUSFS_OPEN_REDIRECT -e KSU_SUSFS_SUS_MAP
-    -e KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -e KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-    -e KSU_SUSFS_ENABLE_LOG
-  # KSU: BakaSU sin SUSFS (hooks manuales)
-  KSU_OPTS_KSU: >-
-    -e KSU -d KSU_TRACEPOINT_HOOK -e KSU_MANUAL_HOOK
-    -d KSU_SUSFS -d KSU_SUSFS_SUS_PATH -d KSU_SUSFS_SUS_MOUNT -d KSU_SUSFS_SUS_KSTAT
-    -d KSU_SUSFS_SPOOF_UNAME -d KSU_SUSFS_OPEN_REDIRECT -d KSU_SUSFS_SUS_MAP
-    -d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -d KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-    -d KSU_SUSFS_ENABLE_LOG
-  # Vanilla: sin KernelSU ni SUSFS
-  KSU_OPTS_VANILLA: >-
-    -d KSU -d KSU_TRACEPOINT_HOOK -d KSU_MANUAL_HOOK
-    -d KSU_SUSFS -d KSU_SUSFS_SUS_PATH -d KSU_SUSFS_SUS_MOUNT -d KSU_SUSFS_SUS_KSTAT
-    -d KSU_SUSFS_SPOOF_UNAME -d KSU_SUSFS_OPEN_REDIRECT -d KSU_SUSFS_SUS_MAP
-    -d KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS -d KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-    -d KSU_SUSFS_ENABLE_LOG
-
-  # ── NoMount (setup.sh de maxsteeel) ─────────────────────────────────
+  KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
+  KERNEL_BRANCH: dynamic-v2
+  KERNEL_COMMIT_PIN: "162be54b"
+  DEFCONFIG_NAME: vendor/star_defconfig
+  DEVICE_CODENAME: star
+  OUTPUT_DIR: out
+  CLANG_DIR: ${{ github.workspace }}/toolchains/clang
+  KERNEL_DIR: ${{ github.workspace }}/kernel
+  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
+  SUKISU_BRANCH: builtin
   NOMOUNT_SETUP_URL: "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
+  NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
+  NOMOUNT_REF: ${{ inputs.nomount_ref }}
+  NOMOUNT_REQUIRED: ${{ inputs.nomount_required }}
+  SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
 
-  # ── Parches opcionales del estilo Xiaomi 11 (acciones compartidas) ──
-  # Apagados: se crearon para el repo MIUI y no están probados sobre el repo HyperOS.
-  REKERNEL_ENABLE: "false"
-  DROIDSPACES_ENABLE: "false"
-  BASEBAND_GUARD_ENABLE: "false"
-  BASEBAND_GUARD_BOOT: "false"
-  FGETPRIORITY_ENABLE: "true"
-  VPNHIDE_ENABLE: "true"
-  STOCK_CONFIG_PATCH: "false"
-
-  KPM_ENABLE: "false"
-  KPM_INLINE: "false"
-  KPM_KPATCH_NEXT: "false"
-  KPM_PATCH_SOURCE: "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/refs/heads/main/kpm/patch_linux"
-
-  # ── Empaquetado ─────────────────────────────────────────────────────
-  AK3_SOURCE: "https://github.com/osm0sis/AnyKernel3.git"
-  AK3_BRANCH: "master"
-  BOOT_SOURCE: ""
-  NEED_DTBO: false
-  NEED_SAFE_DTBO: false
-  ROM_TEXT: "Kernel-HyperOS-TechMaster"
-  ZIP_PREFIX: "Kernel-HyperOS-TechMaster-11U"
-  PYTHON_VERSION: "3"
-  PACK_METHOD: "AnyKernel3"
-  PACK_KMODULES: "false"
-
-  GENERATE_DTB: "false"
-  GENERATE_CHIP: "qcom"
-  BUILD_DEBUGGER: "false"
-  FREE_MORE_SPACE: "false"
-
-  # ── Compilación ─────────────────────────────────────────────────────
-  LOG_DIR: "${{ github.workspace }}/logs"
-  KCFLAGS_EXTRA: >-
-    -Wno-error -Wno-frame-larger-than -Wno-strict-prototypes -Wno-align-mismatch
-    -Wno-unused-function -Wno-unused-variable -Wno-unused-result -Wno-unused-label
-    -Wno-compare-distinct-pointer-types -Wno-void-pointer-to-int-cast -Wno-array-parameter
-    -Wno-declaration-after-statement -Wno-sometimes-uninitialized -Wno-misleading-indentation
-    -Wno-fortify-source -Wno-macro-redefined
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   build-kernel:
-    name: Xiaomi11U HyperOS (${{ inputs.root_mode }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_HARDLINK: "true"
-
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
     steps:
-      - name: ⏱️ Marcar inicio y validar entradas
-        shell: bash
-        run: |
-          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
-          echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
-          mkdir -p "$LOG_DIR"
-          case "$ROOT_MODE" in
-            KSU-Susfs|KSU|Vanilla) ;;
-            *) echo "::error::root_mode no válido: '$ROOT_MODE' (usa KSU-Susfs, KSU o Vanilla)"; exit 1 ;;
-          esac
-
-      - name: ⏰ Checkout repository
-        id: checkout
-        uses: actions/checkout@v6
-
-      - name: ⌛️ Compilation environment preparation
-        id: env
-        uses: ./.github/workflows/build-env
-
-      - name: ⚙️ Get Kernel (repo HyperOS + submódulos)
-        id: ready
-        uses: actions/checkout@v6
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v5
         with:
-          repository: "${{ env.KERNEL_REPO }}"
-          ref: "${{ env.KERNEL_BRANCH }}"
-          path: device_kernel
-          submodules: recursive
+          repository: ${{ env.KERNEL_REPO }}
+          ref: ${{ env.KERNEL_BRANCH }}
+          path: kernel
           fetch-depth: 1
 
-      - name: 🧭 Variables del kernel (las que dejaba build-ready)
-        id: kvars
-        shell: bash
+      - name: Verify Kernel Commit & Clean Workspace
+        working-directory: kernel
         run: |
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          if [ ! -d arch/arm64/configs ]; then
-            echo "::error::No existe arch/arm64/configs en device_kernel (¿rama '$KERNEL_BRANCH' correcta?)"
+          git reset --hard HEAD
+          git clean -fdx
+          SHORT_SHA=$(git rev-parse --short=8 HEAD)
+          echo "Kernel: $(git log -1 --format='%h %s')"
+          if [ "$SHORT_SHA" != "$KERNEL_COMMIT_PIN" ]; then
+            echo "::error::vendor kernel source drifted: branch tip ${SHORT_SHA} != pinned ${KERNEL_COMMIT_PIN}"
+            echo "The 'dynamic' branch was moved/rewritten. Update KERNEL_COMMIT_PIN in workflow env ONLY after a build from the new tip is verified to boot."
             exit 1
           fi
-          KV=$(head -n 3 Makefile | grep -E 'VERSION|PATCHLEVEL' | awk '{print $3}' | paste -sd '.')
-          {
-            echo "KERNEL_ARCH=arm64"
-            echo "KERNEL_VERSION=$KV"
-            echo "FIRST_VERSION=$(echo "$KV" | awk -F '.' '{print $1}')"
-            echo "SECOND_VERSION=$(echo "$KV" | awk -F '.' '{print $2}')"
-            echo "KERNELSU_NAME=KernelSU"
-          } >> "$GITHUB_ENV"
-          echo "Kernel $KV | $KERNEL_REPO @ $KERNEL_BRANCH | $(git log -1 --format='%h %s')"
 
-      # build-env deja el toolchain en una ruta que no se conoce de antemano, y un ld.lld suelto
-      # (p. ej. el wrapper de Rust) provoca "llvm-ar: not found" (Error 127). Se exige una carpeta bin
-      # con el toolchain COMPLETO; si no hay ninguna, se descarga CLANG_SOURCE como hace el workflow HyperOS.
-      - name: 🛠️ Localizar Clang completo, ccache y variables de compilación
-        id: toolchain
-        shell: bash
+      - name: Enforce cpufreq init order (bootloop fix, unconditional)
+        working-directory: kernel
         run: |
-          mkdir -p "$LOG_DIR"
-          {
-            # Paquetes de compilación (la misma lista del workflow HyperOS; idempotente si build-env ya los puso)
-            sudo apt-get update -q
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
-              bc bison flex libelf-dev libssl-dev libncurses-dev make python3 \
-              device-tree-compiler git curl xz-utils ccache zip unzip zstd p7zip-full
-
-            CLANG_BIN=""
-            while IFS= read -r c; do
-              d=$(dirname "$c")
-              ok=1
-              for t in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip; do
-                if [ ! -x "$d/$t" ]; then ok=0; break; fi
-              done
-              if [ "$ok" = 1 ] && "$d/clang" --version >/dev/null 2>&1; then CLANG_BIN="$d"; break; fi
-            done < <(find "$GITHUB_WORKSPACE" "$HOME" -maxdepth 6 -path '*/bin/clang' 2>/dev/null)
-
-            if [ -z "$CLANG_BIN" ]; then
-              echo "build-env no dejó un toolchain completo: se descarga CLANG_SOURCE"
-              mkdir -p "$GITHUB_WORKSPACE/clang"
-              curl -fL --retry 3 --retry-delay 5 -o /tmp/clang.tgz "$CLANG_SOURCE"
-              tar -xf /tmp/clang.tgz -C "$GITHUB_WORKSPACE/clang"
-              rm -f /tmp/clang.tgz
-              found=$(find "$GITHUB_WORKSPACE/clang" -maxdepth 3 -path '*/bin/clang' -print -quit)
-              if [ -n "$found" ]; then CLANG_BIN=$(dirname "$found"); fi
-            fi
-            if [ -z "$CLANG_BIN" ]; then
-              echo "::error::No encontré una carpeta bin con clang + ld.lld + llvm-ar/nm/objcopy/objdump/strip"
-              echo "ld.lld encontrados:";  find "$GITHUB_WORKSPACE" "$HOME" -maxdepth 6 -name 'ld.lld'  2>/dev/null | head -n 10 || true
-              echo "llvm-ar encontrados:"; find "$GITHUB_WORKSPACE" "$HOME" -maxdepth 6 -name 'llvm-ar' 2>/dev/null | head -n 10 || true
-              exit 1
-            fi
-            if ! "$CLANG_BIN/clang" --version > /tmp/clang.ver 2>&1; then
-              echo "::error::El clang no arranca: $(head -n1 /tmp/clang.ver)"
-              ldd "$CLANG_BIN/clang" 2>&1 | grep -i 'not found' || true
-              exit 1
-            fi
-            echo "✅ Toolchain en: $CLANG_BIN"
-            head -n1 /tmp/clang.ver
-
-            # ccache: clang/clang++ se envuelven con enlaces simbólicos
-            mkdir -p "$GITHUB_WORKSPACE/ccache-bin" "$GITHUB_WORKSPACE/.ccache"
-            ln -sf "$(command -v ccache)" "$GITHUB_WORKSPACE/ccache-bin/clang"
-            ln -sf "$(command -v ccache)" "$GITHUB_WORKSPACE/ccache-bin/clang++"
-
-            # Variables que verán los pasos siguientes (no las acciones compartidas, que ya corrieron)
-            {
-              echo "CLANG_BIN=$CLANG_BIN"
-              echo "CCACHE_BIN=$GITHUB_WORKSPACE/ccache-bin"
-              echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache"
-              echo "CCACHE_MAXSIZE=3G"
-              echo "ARCH=arm64"
-              echo "LLVM=1"
-              echo "LLVM_IAS=1"
-              echo "LD=ld.lld"
-              echo "AR=llvm-ar"
-              echo "NM=llvm-nm"
-              echo "OBJCOPY=llvm-objcopy"
-              echo "OBJDUMP=llvm-objdump"
-              echo "STRIP=llvm-strip"
-              echo "CLANG_TRIPLE=aarch64-linux-gnu-"
-              echo "CROSS_COMPILE=aarch64-linux-gnu-"
-              echo "CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
-              echo "KCFLAGS=$KCFLAGS_EXTRA"
-            } >> "$GITHUB_ENV"
-            echo "$CLANG_BIN" >> "$GITHUB_PATH"
-          } 2>&1 | tee "$LOG_DIR/toolchain.log"
-
-      - name: 🧬 Comprobar repo git y submódulos
-        id: submods
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          K="$GITHUB_WORKSPACE/device_kernel"
-          {
-            if ! git -C "$K" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-              echo "::error::device_kernel no es un repo git: KernelSU y NoMount necesitan git (falló el checkout del kernel)"
-              ls -la "$K" 2>&1 | head -n 20
-              exit 1
-            fi
-            echo "Kernel: $(git -C "$K" log -1 --format='%h %s')"
-            if [ -f "$K/.gitmodules" ]; then
-              git -C "$K" submodule update --init --recursive
-              git -C "$K" submodule status --recursive || true
-            else
-              echo "(el repo no tiene .gitmodules)"
-            fi
-          } 2>&1 | tee "$LOG_DIR/submods.log"
-
-      - name: 🔎 Revisar y actualizar KernelSU (BakaSU)
-        id: ksu
-        if: env.ROOT_MODE != 'Vanilla'
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            echo "--- Submódulos fijados en el repo ---"
-            git submodule status --recursive || true
-            echo "--- drivers/kernelsu (lo que realmente compila el kernel) ---"
-            ls -ld drivers/kernelsu 2>&1 || true
-            KSU_TOP=""
-            if [ -e drivers/kernelsu ]; then
-              KSU_TOP=$(git -C "$(readlink -f drivers/kernelsu)" rev-parse --show-toplevel 2>/dev/null || true)
-            fi
-            if [ -z "$KSU_TOP" ] || [ "$KSU_TOP" = "$(pwd -P)" ]; then
-              echo "::warning::drivers/kernelsu no apunta a un submódulo: no se puede revisar/actualizar KernelSU"
-            else
-              echo "KSU_TOP=$KSU_TOP" >> "$GITHUB_ENV"
-              old=$(git -C "$KSU_TOP" rev-parse --short=8 HEAD)
-              echo "KernelSU en uso: ${KSU_TOP#$(pwd -P)/} @ $old"
-              # Historial completo y tags SIEMPRE: BakaSU calcula su versión con git (tag + nº de commits).
-              git -C "$KSU_TOP" fetch --unshallow --tags origin 2>/dev/null || git -C "$KSU_TOP" fetch --tags origin
-              echo "versión por git describe: $(git -C "$KSU_TOP" describe --tags 2>/dev/null || echo n/d)"
-              if [ "$KSU_LATEST" = "true" ]; then
-                git -C "$KSU_TOP" fetch origin HEAD
-                git -C "$KSU_TOP" checkout -q FETCH_HEAD
-                new=$(git -C "$KSU_TOP" rev-parse --short=8 HEAD)
-                echo "KernelSU actualizado: $old -> $new"
-                git -C "$KSU_TOP" log --oneline -n 8 || true
-              else
-                echo "ksu_latest=false: se compila el commit fijado ($old)"
-              fi
-            fi
-          } 2>&1 | tee "$LOG_DIR/ksu.log"
-
-      - name: 🚫 Integrar NoMount (setup.sh de maxsteeel)
-        id: nomount
-        if: env.NOMOUNT_ENABLE == 'true'
-        continue-on-error: true
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          # Foto del árbol ANTES de NoMount: si hay que revertir, solo se deshace lo que hizo NoMount
-          # (así se conserva todo lo que hayan dejado pasos anteriores, p. ej. los parches opcionales).
-          git diff --binary --ignore-submodules=all > "$RUNNER_TEMP/pre-nomount.patch" || true
-          git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/pre-nomount.untracked" || true
-          {
-            curl -fsSL --retry 3 "$NOMOUNT_SETUP_URL" -o /tmp/nomount-setup.sh
-            # Sin argumento: último tag. Con argumento: ese tag/rama/commit.
-            if [ -n "$NOMOUNT_REF" ]; then sh /tmp/nomount-setup.sh "$NOMOUNT_REF"; else sh /tmp/nomount-setup.sh; fi
-            echo "--- Comprobación ---"
-            test -d NoMount/kernel/src || { echo "::error::No existe NoMount/kernel/src"; exit 1; }
-            test -f fs/nomount/Kconfig || { echo "::error::fs/nomount/Kconfig no existe (enlace roto)"; exit 1; }
-            grep -q 'nomount' fs/Makefile || { echo "::error::fs/Makefile sin la línea de NoMount"; exit 1; }
-            grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "::error::fs/Kconfig sin el source de NoMount"; exit 1; }
-            echo "NoMount: $(git -C NoMount describe --tags --always 2>/dev/null) | enlace: $(readlink fs/nomount)"
-            echo "--- Símbolos de Kconfig de NoMount ---"
-            grep -hE '^(config|menuconfig)[[:space:]]|^[[:space:]]+depends on' fs/nomount/Kconfig | head -n 20
-          } 2>&1 | tee "$LOG_DIR/nomount.log"
-
-      - name: 🛡️ Verificar NoMount (revertir si quedó a medias)
-        id: nomount_check
-        if: env.NOMOUNT_ENABLE == 'true'
-        shell: bash
-        env:
-          NM_OUTCOME: "${{ steps.nomount.outcome }}"
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            rej=$(find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print | head -n 50)
-            echo "Resultado de la integración NoMount: $NM_OUTCOME"
-            echo "--- Cambios en el árbol ---"
-            git status --short | head -n 40
-            bad=0
-            [ "$NM_OUTCOME" = "success" ] || bad=1
-            if [ -n "$rej" ]; then bad=1; echo "--- Rechazos de parche (.rej/.orig) ---"; echo "$rej"; fi
-            if [ "$bad" = "1" ]; then
-              echo "::warning::NoMount no quedó integrado (resultado: $NM_OUTCOME)"
-              if [ "$NOMOUNT_REQUIRED" = "true" ]; then
-                echo "::error::NoMount es obligatorio (nomount_required=true)"
-                exit 1
-              fi
-              echo "Se revierte solo lo que hizo NoMount para compilar SIN él (KernelSU y los pasos anteriores no se tocan)"
-              git reset -q --hard HEAD
-              if [ -s "$RUNNER_TEMP/pre-nomount.patch" ]; then
-                git apply --whitespace=nowarn "$RUNNER_TEMP/pre-nomount.patch" \
-                  || echo "::warning::No se pudo reaplicar el estado previo a NoMount"
-              fi
-              git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/post-nomount.untracked"
-              LC_ALL=C comm -13 "$RUNNER_TEMP/pre-nomount.untracked" "$RUNNER_TEMP/post-nomount.untracked" \
-                | while IFS= read -r f; do rm -rf -- "$f"; done
-              echo "NOMOUNT_APPLIED=false" >> "$GITHUB_ENV"
-            else
-              echo "NoMount integrado"
-              echo "NOMOUNT_APPLIED=true" >> "$GITHUB_ENV"
-            fi
-          } 2>&1 | tee -a "$LOG_DIR/nomount.log"
-
-      # ── Parches opcionales del estilo Xiaomi 11: solo corren si su bandera está en "true" ──
-      - name: 🧰 Patch Kernel of Re:Kernel
-        id: rekernel
-        if: env.REKERNEL_ENABLE == 'true'
-        uses: ./.github/workflows/patch-rekernel
-
-      - name: 💿 Patch Kernel of Droidspaces
-        id: droid
-        if: env.DROIDSPACES_ENABLE == 'true'
-        uses: ./.github/workflows/patch-droidspaces
-
-      - name: 🔒 Patch Kernel of Baseband Guard
-        id: baseband
-        if: env.BASEBAND_GUARD_ENABLE == 'true'
-        uses: ./.github/workflows/patch-baseband-guard
-
-      - name: ⛔ Patch Kernel of fgetpriority
-        id: fgetpriority
-        if: env.FGETPRIORITY_ENABLE == 'true'
-        uses: ./.github/workflows/patch-fgetpriority
-
-      - name: 🛜 Patch Kernel of VPNHide
-        id: vpnhide
-        if: env.VPNHIDE_ENABLE == 'true'
-        uses: ./.github/workflows/patch-vpnhide
-
-      - name: 🩹 Patch Stock Config (fix mensaje HyperOS)
-        id: stock
-        if: env.STOCK_CONFIG_PATCH == 'true'
-        uses: ./.github/workflows/patch-stock-config
-
-      - name: ♻️ Restaurar caché de ccache
-        uses: actions/cache/restore@v6
-        with:
-          path: "${{ env.CCACHE_DIR }}"
-          key: "ccache-hyperos-hybrid-u24-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}"
-          restore-keys: |
-            ccache-hyperos-hybrid-u24-${{ runner.os }}-
-
-      - name: 🩹 Preparar defconfig y compatibilidad
-        id: prep
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            DEF="arch/arm64/configs/${DEFCONFIG_NAME}"
-            if [ ! -f "$DEF" ]; then
-              echo "::error::No existe $DEF"
-              echo "Defconfigs 'star' que sí hay en el repo:"
-              find arch/arm64/configs -iname '*star*' | sed 's|^arch/arm64/configs/||'
-              exit 1
-            fi
-            if grep -qP '^[^\x00-\x7F]+(?=CONFIG_)' "$DEF"; then
-              echo "::warning::$DEFCONFIG_NAME tiene caracteres raros antes de CONFIG_ (p. ej. un '（'); los quito en CI, corrígelo también en el repo"
-              perl -pi -e 's/^[^\x00-\x7F]+(?=CONFIG_)//' "$DEF"
-            fi
-            if grep -qE '^CONFIG_[A-Za-z0-9_]+ is not set$' "$DEF"; then
-              echo "::warning::$DEFCONFIG_NAME tiene líneas 'is not set' sin '# '; las corrijo en CI"
-              sed -i -E 's/^(CONFIG_[A-Za-z0-9_]+) is not set$/# \1 is not set/' "$DEF"
-            fi
-
-            # ¿Fuentes rotas (#if/#endif descuadrados)? Avisa antes de gastar una compilación entera
-            for f in fs/notify/fdinfo.c kernel/kallsyms.c fs/proc/task_mmu.c fs/namespace.c fs/proc_namespace.c \
-                     fs/proc/base.c fs/readdir.c fs/stat.c fs/statfs.c fs/exec.c fs/open.c fs/namei.c kernel/sys.c; do
-              [ -f "$f" ] || continue
-              o=$(grep -cE '^[[:space:]]*#[[:space:]]*(if|ifdef|ifndef)([[:space:]]|\()' "$f" || true)
-              e=$(grep -cE '^[[:space:]]*#[[:space:]]*endif' "$f" || true)
-              if [ "$o" != "$e" ]; then
-                echo "::warning::$f tiene $o #if y $e #endif: el archivo viene roto en el repo"
-              fi
-            done
-          } 2>&1 | tee "$LOG_DIR/prep.log"
-
-      - name: ⚙️ Configurar kernel
-        id: config
-        shell: bash
-        run: |
-          export PATH="$CCACHE_BIN:$CLANG_BIN:$PATH"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            echo "clang: $(command -v clang) | $(clang --version | head -n1)"
-            make mrproper
-            # mrproper borra los *.i versionados (firmware de touchscreen Focaltech): se restauran para no ensuciar el árbol
-            n=$(git ls-files -d | wc -l)
-            if [ "$n" -gt 0 ]; then
-              echo "mrproper borró $n archivos versionados; se restauran:"
-              git ls-files -d | head -n 10
-              git ls-files -d -z | xargs -0 -r git checkout --
-            fi
-            # Merge opcional de los .config de Qualcomm/Xiaomi (equivale a: make O=out <defconfig> <archivo.config> ...)
-            MERGE_ARGS=""
-            if [ "$BUILD_OTHER_CONFIG" = "true" ]; then
-              for f in ${MERGE_CONFIG_FILES//,/ }; do
-                if [ -f "arch/arm64/configs/$f" ]; then
-                  MERGE_ARGS="$MERGE_ARGS $f"
-                else
-                  echo "::error::No existe arch/arm64/configs/$f"
-                  echo "Archivos .config disponibles:"
-                  find arch/arm64/configs -name '*.config' | sed 's|^arch/arm64/configs/||' | sort | head -n 30
-                  exit 1
-                fi
-              done
-              echo "Merge de configs sobre $DEFCONFIG_NAME:$MERGE_ARGS"
-            else
-              echo "Sin merge de configs QGKI (merge_qgki=false)"
-            fi
-            make O=out "$DEFCONFIG_NAME" $MERGE_ARGS
-            scripts/config --file out/.config -d HEADERS_INSTALL -d UAPI_HEADER_TEST
-            case "$ROOT_MODE" in
-              Vanilla) KOPTS="$KSU_OPTS_VANILLA" ;;
-              KSU)     KOPTS="$KSU_OPTS_KSU" ;;
-              *)       KOPTS="$KSU_OPTS_SUSFS" ;;
-            esac
-            echo "Modo de root: $ROOT_MODE"
-            scripts/config --file out/.config $KOPTS
-            if [ "${NOMOUNT_APPLIED:-false}" = "true" ]; then
-              if grep -RqE '^config[[:space:]]+NOMOUNT$' --include='Kconfig*' fs drivers kernel init security 2>/dev/null; then
-                scripts/config --file out/.config -e NOMOUNT
-                echo "NoMount: símbolo CONFIG_NOMOUNT activado"
-              fi
-            fi
-            if [ "$LITE_BUILD" = "true" ]; then
-              echo "Modo ligero: LTO y CFI desactivados"
-              scripts/config --file out/.config -e LTO_NONE -d LTO_CLANG -d CFI_CLANG -d CFI_PERMISSIVE
-            fi
-            make O=out olddefconfig
-            cp out/.config "$LOG_DIR/dotconfig.txt"
-
-            echo "--- KernelSU / SUSFS ---"
-            grep -E '^(# )?CONFIG_KSU' out/.config || true
-            echo "--- NoMount ---"
-            grep -iE 'nomount' out/.config || echo "(sin símbolos NOMOUNT en .config; aplicado=${NOMOUNT_APPLIED:-no})"
-            # Coherencia entre el .config final y el modo elegido
-            ksu_on=0;    if grep -qE '^CONFIG_KSU=[ym]$' out/.config; then ksu_on=1; fi
-            susfs_on=0;  if grep -q '^CONFIG_KSU_SUSFS=y$' out/.config; then susfs_on=1; fi
-            manual_on=0; if grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config; then manual_on=1; fi
-            trace_on=0;  if grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config; then trace_on=1; fi
-            bad=""
-            case "$ROOT_MODE" in
-              Vanilla)
-                [ "$ksu_on" = 0 ] || bad="KSU sigue activo en modo Vanilla" ;;
-              KSU)
-                { [ "$ksu_on" = 1 ] && [ "$susfs_on" = 0 ] && [ "$manual_on" = 1 ] && [ "$trace_on" = 0 ]; } \
-                  || bad="modo KSU requiere KSU=y y KSU_MANUAL_HOOK=y, sin SUSFS ni tracepoints (ksu=$ksu_on susfs=$susfs_on manual=$manual_on trace=$trace_on)" ;;
-              *)
-                { [ "$ksu_on" = 1 ] && [ "$susfs_on" = 1 ] && [ "$trace_on" = 0 ]; } \
-                  || bad="modo KSU-Susfs requiere KSU=y y KSU_SUSFS=y, sin tracepoints (ksu=$ksu_on susfs=$susfs_on trace=$trace_on)" ;;
-            esac
-            if [ -n "$bad" ]; then
-              echo "::warning::Config incoherente con el modo $ROOT_MODE: $bad"
-              if [ "$REQUIRE_KSU" = "true" ]; then
-                echo "::error::$bad (REQUIRE_KSU=true)"
-                exit 1
-              fi
-            fi
-          } 2>&1 | tee "$LOG_DIR/config.log"
-
-      - name: 🔧 Símbolos globales de SELinux (KernelSU)
-        id: selinux
-        if: env.ROOT_MODE != 'Vanilla'
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            # selinuxfs.c (my_write_context, my_sel_open_handle_status) usa fake_state y ksu_selinux_status_lock como
-            # símbolos externos, pero en el BakaSU de upstream están "static" en selinux_hide.c.
-            # Resultado sin este paso: "ld.lld: error: undefined symbol: fake_state" al enlazar vmlinux.
-            # Paso idempotente: quita el "static" y, solo si el símbolo no existe en KernelSU, lo define.
-            echo "--- selinuxfs.c: referencias a los símbolos ---"
-            grep -n -E 'fake_state|ksu_selinux_status_lock' security/selinux/selinuxfs.c | head -n 12 || true
-
-            HIDE=$(find -L KernelSU drivers/kernelsu -name selinux_hide.c -print -quit 2>/dev/null || true)
-            echo "selinux_hide.c: ${HIDE:-(no existe)}"
-
-            KSU_FILES=""
-            for d in KernelSU drivers/kernelsu; do
-              if [ -d "$d" ]; then
-                KSU_FILES="$KSU_FILES $(grep -rlE '\b(fake_state|ksu_selinux_status_lock)\b' --include='*.c' "$d" 2>/dev/null || true)"
-              fi
-            done
-            KSU_FILES=$(for f in $KSU_FILES; do readlink -f "$f"; done | sort -u)
-
-            # 1) quitar "static" de las declaraciones de los dos símbolos
-            for f in $KSU_FILES; do
-              if grep -qE '^[[:space:]]*static[[:space:]][^;=(]*\b(fake_state|ksu_selinux_status_lock)\b' "$f"; then
-                echo "  quitando 'static' en ${f#$PWD/}"
-                sed -i -E 's/^([[:space:]]*)static[[:space:]]+([^;=(]*\b(fake_state|ksu_selinux_status_lock)\b)/\1\2/' "$f"
-              fi
-            done
-
-            # 2) ¿quedó cada símbolo definido (global) en algún .c de KernelSU?
-            have_fake=0; have_lock=0
-            for f in $KSU_FILES; do
-              if grep -qE '^struct[[:space:]]+selinux_state[[:space:]]+fake_state\b' "$f"; then have_fake=1; fi
-              if grep -qE '^struct[[:space:]]+mutex[[:space:]]*\*[[:space:]]*ksu_selinux_status_lock\b' "$f"; then have_lock=1; fi
-            done
-
-            inject() {   # uso: inject "<línea C>"  (la inserta tras el último #include de selinux_hide.c)
-              [ -n "$HIDE" ] || return 1
-              last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
-              last=${last:-1}
-              awk -v n="$last" -v add="$1" '{print} NR==n{print add}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
-            }
-            if [ "$have_fake" = 0 ]; then
-              if inject "struct selinux_state fake_state;"; then echo "  + definido fake_state en $HIDE"
-              else echo "::warning::fake_state no está definido en KernelSU y no hay selinux_hide.c donde ponerlo"; fi
-            fi
-            if [ "$have_lock" = 0 ]; then
-              if inject "struct mutex *ksu_selinux_status_lock = NULL;"; then echo "  + definido ksu_selinux_status_lock en $HIDE"
-              else echo "::warning::ksu_selinux_status_lock no está definido en KernelSU y no hay selinux_hide.c donde ponerlo"; fi
-            fi
-
-            echo "--- Definiciones/usos en KernelSU tras el arreglo ---"
-            for f in $KSU_FILES $HIDE; do
-              [ -f "$f" ] || continue
-              grep -n -E '\b(fake_state|ksu_selinux_status_lock)\b' "$f" | head -n 6 | sed "s|^|  $(basename "$f"):|" || true
-            done
-            echo "--- ¿Se compila selinux_hide? (referencias en Makefile/Kbuild) ---"
-            grep -rn 'selinux_hide' --include=Makefile --include=Kbuild --include='*.mk' KernelSU 2>/dev/null | head -n 5 || echo "  (sin referencias: si el enlace sigue fallando, selinux_hide.o no se está compilando)"
-          } 2>&1 | tee "$LOG_DIR/selinux.log"
-
-      - name: 🧩 Generar headers UAPI (para el preinit de BakaSU)
-        id: headers
-        if: env.HEADERS_PREINIT == 'true' && env.ROOT_MODE != 'Vanilla'
-        continue-on-error: true
-        shell: bash
-        run: |
-          export PATH="$CCACHE_BIN:$CLANG_BIN:$PATH"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            make -j"$(nproc)" O=out headers_install LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
-            if [ -d out/usr/include ]; then echo "out/usr/include listo"; else echo "::warning::out/usr/include no se generó"; fi
-          } 2>&1 | tee "$LOG_DIR/headers.log"
-
-      - name: 🪛 Extra Kernel Options
-        id: extra
-        shell: bash
-        run: |
-          echo "KBUILD_BUILD_TIMESTAMP=Fri Nov 14 08:26:51 UTC 2025" >> "$GITHUB_ENV"
-
-      - name: 🏷️ Versión limpia (sin -dirty)
-        id: version
-        shell: bash
-        run: |
-          mkdir -p "$LOG_DIR"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            echo "--- Modificaciones hechas por el CI (quedan registradas aquí) ---"
-            echo "[kernel]"; git status --short -uno || true
-            git submodule foreach --quiet --recursive 'echo "[$displaypath]"; git status --short -uno || true'
-            # 1) submódulos (KernelSU): los archivos tocados por el CI no cuentan como "dirty" en la versión del driver
-            git submodule foreach --quiet --recursive 'git diff --name-only -z | xargs -0 -r git update-index --assume-unchanged --'
-            # 2) kernel: sufijo SCM fijo con el commit base y sin -dirty (setlocalversion lee .scmversion)
-            base=$(git rev-parse --short=7 HEAD)
-            printf '%s\n' "-g$base" > .scmversion
-            rm -f out/include/config/kernel.release out/include/generated/utsrelease.h
-            echo "Sufijo de versión fijado: -g$base"
-          } 2>&1 | tee "$LOG_DIR/version.log"
-
-      - name: 🚀 Compilar kernel
-        id: build
-        shell: bash
-        run: |
-          export PATH="$CCACHE_BIN:$CLANG_BIN:$PATH"
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          {
-            ccache -z || true
-            rc=0
-            make -k -j"$(nproc)" O=out Image LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip || rc=$?
-            ccache -s || true
-            exit "$rc"
-          } 2>&1 | tee "$LOG_DIR/build.log"
-          test -s out/arch/arm64/boot/Image
-
-      - name: 📦 Empaquetar AnyKernel3 Dinámico
-        id: pack
-        if: env.PACK_METHOD == 'AnyKernel3'
-        shell: bash
-        run: |
-          K="$GITHUB_WORKSPACE/device_kernel"
-          CFG="$K/out/.config"
-          IMG="$K/out/arch/arm64/boot/Image"
-          AK3_DIR="$K/AnyKernel3"
-          {
-            if [ ! -s "$IMG" ]; then
-              echo "::error::Image no encontrada en $IMG"
-              exit 1
-            fi
-            # AnyKernel3 se clona aquí (después de compilar, así no ensucia el árbol)
-            if [ ! -d "$AK3_DIR" ]; then
-              git clone --depth=1 -b "$AK3_BRANCH" "$AK3_SOURCE" "$AK3_DIR"
-            fi
-            case "$ROOT_MODE" in
-              Vanilla) TAG="Vanilla" ;;
-              KSU)     TAG="KSU" ;;
-              *)       TAG="KSU-Susfs" ;;
-            esac
-            # anykernel.sh propio: detecta KernelSU/SUSFS/NoMount mirando la imagen que se instala
-            cat > "${AK3_DIR}/anykernel.sh" <<'AK_EOF'
-          ### AnyKernel3 Ramdisk Mod Script
-          ## osm0sis @ xda-developers
-
-          ### AnyKernel setup
-          # global properties
-          properties() { '
-          kernel.string=Tech Kernel for Mi11 Ultra (Star) by Tech Master
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=star
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
-
-
-          ### AnyKernel install
-          ## boot files attributes
-          boot_attributes() {
-          set_perm_recursive 0 0 755 644 $RAMDISK/*;
-          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-          } # end attributes
-
-          # boot shell variables
-          BLOCK=boot;
-          IS_SLOT_DEVICE=1;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-
-          # import functions/variables and setup patching - see for reference (DO NOT REMOVE)
-          . tools/ak3-core.sh;
-          [ -n "$AKHOME" ] || AKHOME="${home:-$PWD}"; # AK3 antiguo usa $home
-
-          # ===== BEGIN ak_scan =====
-          # Analiza la imagen del kernel que se va a INSTALAR (la del zip, no la que ya hay en el
-          # dispositivo) y rellena:
-          #   AK_METHOD  = config | cadenas | ninguno
-          #   AK_KSU / AK_SUSFS / AK_NOMOUNT = 1 | 0
-          #   AK_RELEASE = versión del kernel (banner "Linux version")
-          #   AK_SUSFS_N = nº de opciones CONFIG_KSU_SUSFS_* activas (solo con método "config")
-          # Método "config": lee la .config que el propio kernel lleva embebida (CONFIG_IKCONFIG).
-          # Método "cadenas": si la imagen no trae su config (o el grep del recovery no soporta -b),
-          #                   busca cadenas características dentro del binario.
-          # Uso: ak_scan_kernel <imagen> [auto|config|cadenas]
-          ak_scan_kernel() {
-            _img="$1"; _mode="${2:-auto}";
-            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0;
-            [ -f "$_img" ] || return 1;
-            _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
-            _raw="$_img";
-            # Image.gz / Image.gz-dtb: se descomprime para poder buscar dentro
-            if [ "$(head -c 2 "$_img" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
-              zcat "$_img" > "$_tmp/raw" 2>/dev/null || gzip -dc "$_img" > "$_tmp/raw" 2>/dev/null;
-              [ -s "$_tmp/raw" ] && _raw="$_tmp/raw";
-            fi;
-            AK_RELEASE=$(LC_ALL=C grep -a -m1 -o 'Linux version [^ ]*' "$_raw" 2>/dev/null | head -n1 | sed 's/^Linux version //');
-            if [ "$_mode" != "cadenas" ]; then
-              _off=$(LC_ALL=C grep -abo 'IKCFG_ST' "$_raw" 2>/dev/null | head -n1 | cut -d: -f1);
-              case "$_off" in ''|*[!0-9]*) _off="" ;; esac;
-              if [ -n "$_off" ]; then
-                tail -c +$((_off + 9)) "$_raw" 2>/dev/null | zcat > "$_tmp/config" 2>/dev/null;
-                if grep -q '^CONFIG_' "$_tmp/config" 2>/dev/null; then
-                  AK_METHOD=config;
-                  if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
-                  if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
-                  if grep -q '^CONFIG_NOMOUNT=[ym]' "$_tmp/config"; then AK_NOMOUNT=1; fi;
-                  AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
-                fi;
-              fi;
-            fi;
-            if [ "$AK_METHOD" = "ninguno" ] && [ "$_mode" != "config" ]; then
-              AK_METHOD=cadenas;
-              if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
-              if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
-              if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
-            fi;
-            rm -rf "$_tmp" 2>/dev/null;
-            return 0;
-          }
-          # ===== END ak_scan =====
-
-          # Valor de kernel-info.txt (lo genera la compilación). Solo se usa si el hash de la imagen coincide.
-          ak_info() { sed -n "s/^$1=//p" "$AKHOME/kernel-info.txt" 2>/dev/null | head -n1; }
-
-          # Busca la imagen que trae el zip
-          ak_find_kernel() {
-            for _f in Image Image.gz Image.gz-dtb Image-dtb Image.lz4 zImage; do
-              if [ -f "$AKHOME/$_f" ]; then echo "$AKHOME/$_f"; return 0; fi;
-            done;
-            return 1;
-          }
-
-          ak_show_features() {
-            _k=$(ak_find_kernel) || { ui_print "- [!] No se encontró la imagen del kernel en el zip"; return 1; };
-            ui_print "- [*] Analizando la imagen del kernel a instalar...";
-            ak_scan_kernel "$_k";
-            if [ "$AK_METHOD" = "ninguno" ]; then
-              ui_print "- [!] No se pudo analizar la imagen";
-              return 1;
-            fi;
-            ui_print "- [i] Kernel: ${AK_RELEASE:-desconocido}";
-            if [ "$AK_METHOD" = "config" ]; then
-              ui_print "- [i] Detección: configuración embebida en la imagen";
-            else
-              ui_print "- [i] Detección: búsqueda de cadenas (la imagen no trae su config)";
-            fi;
-
-            # Nombres y versiones: solo si el manifiesto pertenece exactamente a esta imagen
-            _want=$(ak_info image_sha256); _have="";
-            if [ -n "$_want" ]; then _have=$(sha256sum "$_k" 2>/dev/null | cut -d' ' -f1); fi;
-            _verified=0; if [ -n "$_want" ] && [ "$_want" = "$_have" ]; then _verified=1; fi;
-
-            if [ "$AK_KSU" = 1 ]; then
-              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info ksu_name);
-              ui_print "- [+] KernelSU detectado${_n:+ ($_n)}";
-            else
-              ui_print "- [-] KernelSU no detectado";
-            fi;
-            if [ "$AK_SUSFS" = 1 ]; then
-              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info susfs_version);
-              _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones";
-              _d="$_n"; [ -n "$_o" ] && _d="${_d:+$_d, }$_o";
-              ui_print "- [+] SUSFS detectado${_d:+ ($_d)}";
-            else
-              ui_print "- [-] SUSFS no detectado";
-            fi;
-            if [ "$AK_NOMOUNT" = 1 ]; then
-              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info nomount_version);
-              ui_print "- [+] NoMount detectado${_n:+ ($_n)}";
-            else
-              ui_print "- [-] NoMount no detectado";
-            fi;
-            if [ -n "$_want" ] && [ "$_verified" = 0 ]; then
-              ui_print "- [!] kernel-info.txt no corresponde a esta imagen: se omiten nombres y versiones";
-            fi;
-          }
-
-          ui_print " " "- [+] Starting kernel image flashing...";
-
-          # boot install
-          ui_print "- [*] Unpacking boot image...";
-          dump_boot; # use split_boot to skip ramdisk unpack, e.g. for devices with init_boot ramdisk
-
-          ak_show_features;
-
-          ui_print "- [+] Flashing kernel image...";
-          write_boot; # use flash_boot to skip ramdisk repack, e.g. for devices with init_boot ramdisk
-          ## end boot install
-          AK_EOF
-            chmod +x "${AK3_DIR}/anykernel.sh"
-            cp -v "$IMG" "${AK3_DIR}/Image"
-
-            # kernel-info.txt: nombres y versiones reales de esta compilación.
-            # anykernel.sh solo los muestra si el sha256 de la Image del zip coincide con el de aquí.
-            {
-              echo "image_sha256=$(sha256sum "${AK3_DIR}/Image" | cut -d' ' -f1)"
-              echo "root_mode=$ROOT_MODE"
-              v=$(sed -n 's/^-- BakaSU version name: //p' "$LOG_DIR/build.log" 2>/dev/null | head -n1)
-              if [ -n "$v" ] && grep -q '^CONFIG_KSU=[ym]' "$CFG"; then echo "ksu_name=BakaSU $v"; fi
-              v=$(sed -n 's/^-- SUSFS_VERSION: //p' "$LOG_DIR/build.log" 2>/dev/null | head -n1)
-              if [ -n "$v" ] && grep -q '^CONFIG_KSU_SUSFS=y' "$CFG"; then echo "susfs_version=$v"; fi
-              if [ -d "$K/NoMount" ] && grep -q '^CONFIG_NOMOUNT=[ym]' "$CFG"; then
-                echo "nomount_version=$(git -C "$K/NoMount" describe --tags --always 2>/dev/null)"
-              fi
-            } > "${AK3_DIR}/kernel-info.txt"
-            echo "--- kernel-info.txt ---"; cat "${AK3_DIR}/kernel-info.txt"
-
-            # Autoprueba: la MISMA función que usará el zip, ejecutada sobre la Image real y comparada con el .config
-            echo "--- Autoprueba de detección sobre la Image ---"
-            sed -n '/^# ===== BEGIN ak_scan/,/^# ===== END ak_scan/p' "${AK3_DIR}/anykernel.sh" > /tmp/ak_scan.sh
-            exp_ksu=0;     if grep -q '^CONFIG_KSU=[ym]' "$CFG"; then exp_ksu=1; fi
-            exp_susfs=0;   if grep -q '^CONFIG_KSU_SUSFS=y' "$CFG"; then exp_susfs=1; fi
-            exp_nomount=0; if grep -q '^CONFIG_NOMOUNT=[ym]' "$CFG"; then exp_nomount=1; fi
-            echo "esperado según .config: ksu=$exp_ksu susfs=$exp_susfs nomount=$exp_nomount"
-            for m in config cadenas; do
-              (
-                set +e +o pipefail   # anykernel.sh corre sin -e en el recovery: se prueba igual
-                . /tmp/ak_scan.sh
-                ak_scan_kernel "${AK3_DIR}/Image" "$m"
-                res=OK
-                if [ "$AK_KSU" != "$exp_ksu" ] || [ "$AK_SUSFS" != "$exp_susfs" ] || [ "$AK_NOMOUNT" != "$exp_nomount" ]; then res=DIFERENCIA; fi
-                echo "método $m -> usado=$AK_METHOD ksu=$AK_KSU susfs=$AK_SUSFS nomount=$AK_NOMOUNT release=$AK_RELEASE => $res"
-                if [ "$res" != OK ]; then echo "::warning::La detección por '$m' no coincide con el .config (falta o sobra algún marcador)"; fi
-              )
-            done
-            echo "--- Muestra de cadenas reales en la Image (para afinar marcadores) ---"
-            (LC_ALL=C grep -aoiE '[ -~]{0,40}(susfs|nomount|kernelsu|bakasu|sukisu|ksud)[ -~]{0,40}' "${AK3_DIR}/Image" | sort | uniq -c | sort -rn | head -n 25) || true
-            echo "--- Ensayo de los mensajes que verás al flashear ---"
-            (
-              set +e +o pipefail
-              ui_print() { for a in "$@"; do echo "$a"; done; }
-              . /tmp/ak_scan.sh
-              sed -n '/^# Valor de kernel-info.txt/,/^ui_print " " "- \[+\] Starting/p' "${AK3_DIR}/anykernel.sh" | sed '$d' > /tmp/ak_show.sh
-              . /tmp/ak_show.sh
-              AKHOME="${AK3_DIR}"
-              ak_show_features
-            )
-            echo "--- Fin autoprueba ---"
-            cd "${AK3_DIR}"
-            ZIP="${ZIP_PREFIX}-${TAG}-$(date -u +%Y%m%d%H%M%S).zip"
-            7za a -tzip -mx9 -mmt=on "$GITHUB_WORKSPACE/$ZIP" ./* >/dev/null
-            cd "$GITHUB_WORKSPACE"
-            echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
-            echo "✅ Zip generado: $ZIP"
-          } 2>&1 | tee "$LOG_DIR/pack.log"
-
-      - name: 🚀 Upload Artifact to Actions
-        id: upload
-        if: env.PACK_METHOD == 'AnyKernel3'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Star-Kernel-HyperOS-Tech
-          path: ${{ env.ZIP_NAME }}
-          compression-level: 0
-          if-no-files-found: error
-
-      # --- INFORME DE COMPILACIÓN: se genera SIEMPRE (éxito, fallo o cancelación) ---
-      - name: 📝 Informe de compilación (éxito o fallo)
-        id: report
-        if: ${{ always() }}
-        shell: bash {0}   # sin -e: ningún comando debe cortar la creación del informe
-        env:
-          JOB_STATUS: ${{ job.status }}
-          O_CHECKOUT: ${{ steps.checkout.outcome }}
-          O_ENV: ${{ steps.env.outcome }}
-          O_READY: ${{ steps.ready.outcome }}
-          O_KVARS: ${{ steps.kvars.outcome }}
-          O_TOOLCHAIN: ${{ steps.toolchain.outcome }}
-          O_SUBMODS: ${{ steps.submods.outcome }}
-          O_KSU: ${{ steps.ksu.outcome }}
-          O_NOMOUNT: ${{ steps.nomount.outcome }}
-          O_NMCHECK: ${{ steps.nomount_check.outcome }}
-          O_REKERNEL: ${{ steps.rekernel.outcome }}
-          O_DROID: ${{ steps.droid.outcome }}
-          O_BASEBAND: ${{ steps.baseband.outcome }}
-          O_FGETPRIORITY: ${{ steps.fgetpriority.outcome }}
-          O_VPNHIDE: ${{ steps.vpnhide.outcome }}
-          O_STOCK: ${{ steps.stock.outcome }}
-          O_PREP: ${{ steps.prep.outcome }}
-          O_CONFIG: ${{ steps.config.outcome }}
-          O_SELINUX: ${{ steps.selinux.outcome }}
-          O_HEADERS: ${{ steps.headers.outcome }}
-          O_VERSION: ${{ steps.version.outcome }}
-          O_BUILD: ${{ steps.build.outcome }}
-          O_PACK: ${{ steps.pack.outcome }}
-          O_UPLOAD: ${{ steps.upload.outcome }}
-        run: |
-          mkdir -p "$LOG_DIR"
-          K="$GITHUB_WORKSPACE/device_kernel"
-          CFG="$K/out/.config"
-          R="$LOG_DIR/build-report.txt"
-          B="$LOG_DIR/build.log"
-          case "$JOB_STATUS" in
-            success)   RES="✅ ÉXITO" ;;
-            cancelled) RES="⏹️ CANCELADO" ;;
-            *)         RES="❌ FALLO" ;;
-          esac
-          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
-          REL=""
-          if [ -f "$K/out/include/generated/utsrelease.h" ]; then
-            REL=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "$K/out/include/generated/utsrelease.h")
+          set -euo pipefail
+          echo "== Forzar orden de registro en qcom-cpufreq-hw.c (cpufreq_register_driver primero)"
+          python3 - <<'PYEOF'
+          import sys
+          pc = "drivers/cpufreq/qcom-cpufreq-hw.c"
+          s = open(pc).read()
+          lock_line = "for_each_possible_cpu(cpu)\n\t\tspin_lock_init(&qcom_cpufreq_counter[cpu].lock);\n"
+          i = s.find(lock_line)
+          j = s.find("\tof_platform_populate(pdev->dev.of_node")
+          if i == -1 or j == -1 or j < i:
+              sys.exit("::error::anchor lines not found in qcom-cpufreq-hw.c")
+          good = lock_line + """
+          \t/*
+          \t * cpufreq_register_driver() debe registrarse primero para evitar bootloop en star.
+          \t * Verificado en star como el orden de arranque estable.
+          \t * Registrar cycle counter antes provoca congelamiento o reinicio en frio.
+          \t */
+          \trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);
+          \tif (rc) {
+          \t\tdev_err(&pdev->dev, "CPUFreq HW driver failed to register\\n");
+          \t\treturn rc;
+          \t}
+          \trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);
+          \tif (rc) {
+          \t\tdev_err(&pdev->dev, "cycle counter cb failed to register\\n");
+          \t\treturn rc;
+          \t}
+          """
+          removed = s[i:j]
+          print("--- cpufreq replaced span (%d bytes) ---" % len(removed))
+          print(removed[:1600])
+          n_cpd = removed.count("= cpufreq_register_driver(&cpufreq_qcom_hw_driver);")
+          n_ccb = removed.count("= register_cpu_cycle_counter_cb(&cycle_counter_cb);")
+          if n_cpd != 1 or n_ccb != 1:
+              sys.exit("::error::replaced span has %d cpufreq_register_driver / %d cycle_counter calls (expected 1/1) - review the printed span" % (n_cpd, n_ccb))
+          for tok in ("platform_set_drvdata(", "devm_", "goto err"):
+              if tok in removed:
+                  print("::warning::replaced span contains %r - review the printed span" % tok)
+          s = s[:i] + good + s[j:]
+          open(pc, "w").write(s)
+          R = s.find("rc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);")
+          C = s.find("rc = register_cpu_cycle_counter_cb(&cycle_counter_cb);")
+          assert R != -1 and C != -1 and R < C, "order verification failed"
+          print(f"-- enforced: cpufreq_register_driver(offset {R}) precedes register_cpu_cycle_counter_cb (offset {C})")
+          PYEOF
+          R=$(grep -n -m1 'cpufreq_register_driver(&cpufreq_qcom_hw_driver)' drivers/cpufreq/qcom-cpufreq-hw.c | cut -d: -f1)
+          C=$(grep -n -m1 'register_cpu_cycle_counter_cb(&cycle_counter_cb)' drivers/cpufreq/qcom-cpufreq-hw.c | cut -d: -f1)
+          if [ -z "$R" ] || [ -z "$C" ] || [ "$R" -ge "$C" ]; then
+            echo "::error::cpufreq order verification failed (R=$R C=$C)"; exit 1
           fi
-          {
-            echo "===== Xiaomi 11U · HyperOS (híbrido): informe de compilación ====="
-            echo "Resultado: $RES"
-            echo "Inicio (UTC): ${START_UTC:-n/d} | fin (UTC): $(date -u '+%F %T') | duración: $((DUR/60)) min $((DUR%60)) s"
-            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
-            echo "Kernel: $KERNEL_SOURCE @ $KERNEL_BRANCH | commit: $(git -C "$K" log -1 --format='%h %s' 2>/dev/null || echo n/d)"
-            echo "Defconfig: $DEFCONFIG_NAME | modo ligero: $LITE_BUILD | root: $ROOT_MODE | merge QGKI: $BUILD_OTHER_CONFIG"
-            echo "Versión del kernel compilado: ${REL:-(no se llegó a generar)}"
-            case "$REL" in *-dirty*) echo "AVISO: la versión aún lleva -dirty";; esac
-            case "$REL" in *+) echo "AVISO: la versión termina en + (el árbol quedó modificado por los parches)";; esac
-            CCV=$(grep -m1 '^CONFIG_CC_VERSION_TEXT=' "$CFG" 2>/dev/null | cut -d= -f2- | tr -d '"')
-            echo "Compilador: ${CCV:-n/d} | origen: $CLANG_SOURCE"
-            echo
-            echo "--- Componentes ---"
-            if [ -n "$KSU_TOP" ] && [ -d "$KSU_TOP" ]; then
-              echo "KernelSU: ${KSU_TOP##*/} @ $(git -C "$KSU_TOP" log -1 --format='%h %s' 2>/dev/null)"
-            fi
-            if [ -f "$K/out/arch/arm64/boot/Image" ]; then
-              echo "KernelSU/BakaSU dentro de la Image: $(LC_ALL=C grep -aoE 'v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?-[0-9a-f]{8}' "$K/out/arch/arm64/boot/Image" | sort -u | head -n 3 | tr '\n' ' ')"
-            fi
-            SV=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "$K/include/linux/susfs.h" 2>/dev/null | head -n1)
-            echo "SUSFS: ${SV:-no presente} ($(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$CFG" 2>/dev/null) opciones activas)"
-            echo "NoMount integrado: ${NOMOUNT_APPLIED:-no (omitido o no verificado)}$( [ -d "$K/NoMount" ] && echo " | $(git -C "$K/NoMount" describe --tags --always 2>/dev/null)" )"
-            echo "Parches opcionales: rekernel=$REKERNEL_ENABLE droidspaces=$DROIDSPACES_ENABLE baseband=$BASEBAND_GUARD_ENABLE fgetpriority=$FGETPRIORITY_ENABLE vpnhide=$VPNHIDE_ENABLE stock-config=$STOCK_CONFIG_PATCH"
-            echo
-            echo "--- Resultado por paso ---"
-            culprit=""
-            for s in CHECKOUT ENV READY KVARS TOOLCHAIN SUBMODS KSU NOMOUNT NMCHECK REKERNEL DROID BASEBAND FGETPRIORITY VPNHIDE STOCK PREP CONFIG SELINUX HEADERS VERSION BUILD PACK UPLOAD; do
-              v="O_$s"
-              printf '%-11s %s\n' "$s" "${!v}"
-              if [ -z "$culprit" ] && [ "${!v}" = "failure" ]; then culprit="$s"; fi
-            done
-            [ "$JOB_STATUS" = "success" ] || echo "Primer paso con fallo: ${culprit:-(cancelado o sin determinar)}"
-            echo
-            echo "--- Configuración relevante (.config) ---"
-            if [ -f "$LOG_DIR/dotconfig.txt" ]; then
-              grep -E '^(# )?CONFIG_(KSU|LOCALVERSION|LTO_CLANG|CFI_CLANG|HEADERS_INSTALL|UAPI_HEADER_TEST)|NOMOUNT' "$LOG_DIR/dotconfig.txt" | head -n 40
-            else
-              echo "(no se llegó a generar .config)"
-            fi
-            echo
-            echo "--- Modificaciones del CI sobre las fuentes ---"
-            if [ -f "$LOG_DIR/version.log" ]; then sed -n '2,25p' "$LOG_DIR/version.log"; else echo "(paso de versión no ejecutado)"; fi
-            echo
-            echo "--- Compilación ---"
-            if [ -f "$B" ]; then
-              echo "warnings: $(grep -c ' warning: ' "$B")  | errores: $(grep -c -E ' error: |\*\*\* ' "$B")"
-              echo "Warnings por tipo (top 12):"
-              grep ' warning: ' "$B" | sed -nE 's/.*\[(-W[A-Za-z0-9=_+-]+)\]$/\1/p' | sort | uniq -c | sort -rn | head -n 12
-              echo "Mensajes de preinit de BakaSU:"
-              grep -iE 'preinit' "$B" | sort | uniq -c | head -n 6 || true
-              echo "BakaSU (método de hooks y versión):"
-              grep -E '^-- BakaSU( version| :|: using)|^-- SUSFS_VERSION' "$B" | head -n 8
-              echo "Avisos 'No such file' del make anidado: $(grep -c 'No such file or directory' "$B")"
-              echo "ccache:"
-              grep -E 'cache hit|cache miss|Hits:|Misses:|Cacheable calls' "$B" | tail -n 6
-            else
-              echo "(no hay build.log: no se llegó a compilar)"
-            fi
-            echo
-            if [ -f "$K/out/arch/arm64/boot/Image" ]; then
-              echo "Image: $(stat -c %s "$K/out/arch/arm64/boot/Image") bytes"
-            fi
-            if [ -n "$ZIP_NAME" ] && [ -f "$GITHUB_WORKSPACE/$ZIP_NAME" ]; then
-              echo "ZIP: $ZIP_NAME | $(stat -c %s "$GITHUB_WORKSPACE/$ZIP_NAME") bytes"
-              echo "sha256: $(sha256sum "$GITHUB_WORKSPACE/$ZIP_NAME" | cut -d' ' -f1)"
-            fi
-            if [ -f "$LOG_DIR/pack.log" ] && grep -q '^--- Autoprueba de detección' "$LOG_DIR/pack.log"; then
-              echo
-              echo "--- Detección en la imagen (la que verás al flashear) ---"
-              sed -n '/^--- Autoprueba de detección/,/^--- Fin autoprueba/p' "$LOG_DIR/pack.log" | head -n 70
-            fi
-            if [ "$JOB_STATUS" != "success" ]; then
-              echo
-              echo "--- Errores detectados (máx. 60) ---"
-              (cd "$LOG_DIR" && grep -n -i -E 'error:|\*\*\* |undefined (reference|symbol)|fatal error|ld\.lld: error|clang(-[0-9]+)?: error|no space left|cannot allocate memory|Hunk #[0-9]+ FAILED|version .* not found|: not found|cannot open shared object|command not found|permission denied|^E: ' *.log 2>/dev/null | grep -v 'No such file or directory' | head -n 60)
-              echo
-              echo "--- Final del último log (120 líneas) ---"
-              last=$(ls -t "$LOG_DIR"/*.log 2>/dev/null | head -n1)
-              if [ -n "$last" ]; then echo "[$(basename "$last")]"; tail -n 120 "$last"; else echo "(no hay logs de fase)"; fi
-              echo
-              echo "--- Archivos .rej (parches rechazados) ---"
-              find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30
-            fi
-            echo
-            echo "--- Recursos del runner ---"
-            df -h / | tail -n 2
-            free -h | head -n 2
-          } > "$R" 2>&1
+          echo "-- verified: cpufreq_register_driver (L$R) precedes register_cpu_cycle_counter_cb (L$C)"
 
-          {
-            echo "### $RES · Xiaomi 11U · HyperOS (híbrido)"
-            echo
-            echo '```'
-            head -n 90 "$R"
-            echo '```'
-            echo "Informe completo en el artifact **Star-Kernel-HyperOS-Report-$GITHUB_RUN_NUMBER**."
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            zip unzip python3 perl git curl ccache xxd cpio kmod \
+            libtinfo5
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5 || true
 
-      - name: 📤 Subir informe y logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
+      - name: Cache ccache
+        uses: actions/cache@v5
         with:
-          name: Star-Kernel-HyperOS-Report-${{ github.run_number }}
-          path: ${{ env.LOG_DIR }}
-          retention-days: 14
-          if-no-files-found: warn
+          path: .ccache
+          key: ccache-sukisu-star-${{ env.KERNEL_COMMIT_PIN }}-v2
+          restore-keys: |
+            ccache-sukisu-star-${{ env.KERNEL_COMMIT_PIN }}-
+            ccache-sukisu-star-
 
-      - name: 💾 Guardar caché de ccache
-        if: ${{ always() && env.CCACHE_DIR != '' }}
-        uses: actions/cache/save@v6
+      - name: Cache Clang Toolchain
+        uses: actions/cache@v5
+        id: clang-cache
         with:
-          path: "${{ env.CCACHE_DIR }}"
-          key: "ccache-hyperos-hybrid-u24-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          path: ${{ env.CLANG_DIR }}
+          key: clang-zycromerz-16.0.6-20260807-x86_64
+
+      - name: Download Clang 16.0.6 (ZyCromerZ)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ env.CLANG_DIR }}"
+          curl -fL --retry 3 -o /tmp/clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+          # Paquete estilo AOSP (prebuilt clang-rXXX): el .tar.gz ya trae bin/,
+          # lib/, etc. en la raiz, a diferencia del .tar.xz de llvm.org que
+          # viene envuelto en un unico directorio - por eso aqui NO va
+          # --strip-components=1 (lo dejaria sin binarios en bin/).
+          tar -xf /tmp/clang.tar.gz -C "${{ env.CLANG_DIR }}"
+          if [ ! -x "${{ env.CLANG_DIR }}/bin/clang" ]; then
+            TOPDIR=$(find "${{ env.CLANG_DIR }}" -maxdepth 1 -mindepth 1 -type d | head -n1)
+            if [ -n "$TOPDIR" ] && [ -x "$TOPDIR/bin/clang" ]; then
+              echo "-- el tar.gz SI vino envuelto en un directorio ($TOPDIR) - reacomodando"
+              shopt -s dotglob
+              mv "$TOPDIR"/* "${{ env.CLANG_DIR }}/"
+              rmdir "$TOPDIR"
+            fi
+          fi
+
+      - name: Verify Clang
+        run: |
+          set -euo pipefail
+          test -x "${{ env.CLANG_DIR }}/bin/clang" || { echo "::error::clang no encontrado tras extraer el toolchain"; exit 1; }
+          "${{ env.CLANG_DIR }}/bin/clang" --version
+          for t in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip; do
+            test -x "${{ env.CLANG_DIR }}/bin/$t" || echo "::warning::$t no esta en el toolchain (LLVM=1 lo necesita)"
+          done
+
+      - name: Integrate SukiSU-Ultra (full SUSFS)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
+          export LLVM=1 LLVM_IAS=1 \
+                 CLANG_TRIPLE=aarch64-linux-gnu- \
+                 CROSS_COMPILE=aarch64-linux-gnu- \
+                 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+
+          echo "== Limpiando arbol del kernel =="
+          make mrproper >/dev/null 2>&1 || true
+
+          echo "== Obteniendo SukiSU-Nova (builtin) y configurando drivers/kernelsu =="
+          rm -rf SukiSU_src KernelSU drivers/kernelsu drivers/KernelSU
+          git clone --filter=blob:none --no-checkout -b "${{ env.SUKISU_BRANCH }}" "${{ env.SUKISU_REPO }}" SukiSU_src
+          git -C SukiSU_src fetch --depth=1 origin "${{ env.SUKISU_PIN }}" \
+            || git -C SukiSU_src fetch origin "${{ env.SUKISU_PIN }}" \
+            || { echo "::error::cannot fetch driver pin ${{ env.SUKISU_PIN }}"; exit 1; }
+          git -C SukiSU_src checkout --detach "${{ env.SUKISU_PIN }}"
+          ACTUAL_SHA="$(git -C SukiSU_src rev-parse HEAD)"
+          PIN_SHA="${{ env.SUKISU_PIN }}"
+          if [ "$ACTUAL_SHA" != "$PIN_SHA" ]; then
+            echo "::error::SukiSU checkout ${ACTUAL_SHA:0:12} != pinned ${PIN_SHA:0:12}"
+            exit 1
+          fi
+          echo "SukiSU Nova: $(git -C SukiSU_src log -1 --format='%h %s')"
+          grep -Eq '^KSU_PACKAGE_NAME[[:space:]]*\?=[[:space:]]*com\.sukisu\.nova$' SukiSU_src/kernel/Makefile \
+            || { echo "::error::pinned SukiSU is not the Nova line"; exit 1; }
+          echo "-- Nova line verified (com.sukisu.nova / VERSION_BASE 30000)"
+          ln -sfn ../SukiSU_src/kernel drivers/kernelsu
+
+          echo "== Slim15: eliminando hook global LSM file_permission"
+          L=$(find SukiSU_src/kernel drivers/kernelsu -name 'lsm_hook.c' 2>/dev/null | head -1 || true)
+          if [ -n "$L" ] && grep -q 'LSM_HOOK_INIT(file_permission, ksu_mount_hide_file_permission)' "$L" 2>/dev/null; then
+            sed -i '/LSM_HOOK_INIT(file_permission, ksu_mount_hide_file_permission)/d' "$L"
+            ! grep -q 'LSM_HOOK_INIT(file_permission' "$L" \
+              || { echo "::error::file_permission hook still registered"; exit 1; }
+            echo "-- LSM file_permission hook removed from $L"
+          else
+            echo "::warning::lsm_hook.c / file_permission anchor not found - skipped (verify upstream)"
+          fi
+
+          grep -q 'kernelsu' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || \
+            sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          echo "== Verificando integridad de SUSFS en el kernel =="
+          test -f fs/susfs.c || { echo "::error::fs/susfs.c missing - kernel branch lacks SUSFS"; exit 1; }
+          test -f include/linux/susfs_def.h || { echo "::error::include/linux/susfs_def.h missing"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' fs/exec.c || { echo "::error::fs/exec.c lacks KSU_SUSFS hooks"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' fs/open.c || { echo "::error::fs/open.c lacks KSU_SUSFS hooks"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' fs/stat.c || { echo "::error::fs/stat.c lacks KSU_SUSFS hooks"; exit 1; }
+          echo "-- kernel-side SUSFS hooks verified (no kernel patching needed)"
+
+          echo "== Adaptacion builtin para 5.4: omitiendo cabecera static_call =="
+          KIH="SukiSU_src/kernel/kernel_includes.h"
+          test -f "$KIH" || { echo "::error::kernel_includes.h not found"; exit 1; }
+          if ! grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
+            sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KIH"
+          fi
+          grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)' \
+            || { echo "::error::static_call.h version guard patch failed"; exit 1; }
+          echo "-- static_call.h guarded for pre-5.10 kernels"
+
+          echo "== Adaptacion builtin para 5.4: ksu_su_compat_enabled como clave estatica =="
+          SUC="SukiSU_src/kernel/feature/sucompat.c"
+          SUCH="SukiSU_src/kernel/feature/sucompat.h"
+          test -f "$SUC" && test -f "$SUCH" || { echo "::error::builtin sucompat sources not found"; exit 1; }
+          sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
+          sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
+          sed -i 's|^    ksu_su_compat_enabled = enable;$|    if (enable) static_branch_enable(\&ksu_su_compat_enabled); else static_branch_disable(\&ksu_su_compat_enabled);|' "$SUC"
+          sed -i 's/if (!ksu_su_compat_enabled)/if (!static_key_enabled(\&ksu_su_compat_enabled))/' "$SUC"
+          sed -i 's/^extern bool ksu_su_compat_enabled;$/extern struct static_key_true ksu_su_compat_enabled;/' "$SUCH"
+          grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC" \
+            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (definition)"; exit 1; }
+          grep -q 'static_branch_enable(&ksu_su_compat_enabled);' "$SUC" \
+            && grep -q 'static_branch_disable(&ksu_su_compat_enabled);' "$SUC" \
+            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (feature set)"; exit 1; }
+          grep -q 'static_key_enabled(&ksu_su_compat_enabled)' "$SUC" \
+            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (getter)"; exit 1; }
+          grep -q 'extern struct static_key_true ksu_su_compat_enabled;' "$SUCH" \
+            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (header)"; exit 1; }
+          ! grep -q 'bool ksu_su_compat_enabled __read_mostly' "$SUC" \
+            || { echo "::error::stale bool definition remains in sucompat.c"; exit 1; }
+          echo "-- ksu_su_compat_enabled now a real static key (matches kernel-side static_branch consumers)"
+
+          echo "== Adaptacion builtin para 5.4: parche strncpy_from_user_nofault en event.c =="
+          EVENT="SukiSU_src/kernel/sulog/event.c"
+          test -f "$EVENT" || { echo "::error::sulog/event.c not found"; exit 1; }
+          grep -q '#include <linux/uaccess.h>' "$EVENT" || \
+            sed -i '1i #include <linux/uaccess.h>' "$EVENT"
+          grep -q '#include <linux/uaccess.h>' "$EVENT" \
+            || { echo "::error::uaccess.h include insertion failed"; exit 1; }
+          sed -i 's/\bstrncpy_from_user_nofault(/strncpy_from_user(/g' "$EVENT"
+          grep -q 'strncpy_from_user(arg, (const void __user' "$EVENT" \
+            && ! grep -Eq '\bstrncpy_from_user_nofault\(' "$EVENT" \
+            || { echo "::error::strncpy_from_user_nofault replacement failed"; exit 1; }
+          echo "-- sulog event.c now uses strncpy_from_user (5.4-safe)"
+
+          REBOOT_GATE="${{ inputs.reboot_gate || 'false' }}"
+          if [ "$REBOOT_GATE" = "true" ]; then
+          echo "== Endurecimiento builtin: compuerta de llamador en sys_reboot supercall fd =="
+          DIS="SukiSU_src/kernel/supercall/dispatch.c"
+          test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
+          python3 - "$DIS" <<'PYREBOOT_EOF'
+          import sys
+          path = sys.argv[1]
+          src = open(path).read()
+          old = (
+              "    if (magic2 == KSU_INSTALL_MAGIC2)\n"
+              "        return ksu_supercall_reboot_handler(arg);\n"
+          )
+          new = (
+              "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
+              "        /* bakasu anti-detect: third-party apps must neither bootstrap a\n"
+              "         * supercall fd nor observe a stock-divergent return. Stock\n"
+              "         * sys_reboot yields -EPERM to non-CAP_SYS_BOOT callers; a non-zero\n"
+              "         * return sends them down orig_flow (kernel/reboot.c) which produces\n"
+              "         * exactly that -EPERM. Root and the identified manager keep the\n"
+              "         * bootstrap channel. */\n"
+              "        if (current_uid().val != 0 &&\n"
+              "            !ksu_manager_uid_authorized(current_uid().val))\n"
+              "            return -EINVAL;\n"
+              "        return ksu_supercall_reboot_handler(arg);\n"
+              "    }\n"
+          )
+          if old in src:
+              src = src.replace(old, new, 1)
+          elif "bakasu anti-detect" in src:
+              pass
+          else:
+              sys.exit("reboot gate target not found in dispatch.c")
+          open(path, "w").write(src)
+          PYREBOOT_EOF
+          grep -q 'bakasu anti-detect' "$DIS" \
+            || { echo "::error::reboot gate patch failed"; exit 1; }
+          grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$DIS" \
+            || { echo "::error::reboot gate authorization check missing"; exit 1; }
+          [ "$(grep -c 'return ksu_supercall_reboot_handler(arg);' "$DIS")" = "1" ] \
+            || { echo "::error::reboot gate call-site count unexpected"; exit 1; }
+          echo "-- sys_reboot bootstrap channel now gated to root/manager; third-party apps observe stock -EPERM"
+          else
+            echo "-- reboot gate DISABLED via workflow input; dispatch.c left untouched"
+          fi
+
+          echo "== Definiendo simbolos faltantes de hooks SELinux en services.c"
+          SVC="security/selinux/ss/services.c"
+          test -f "$SVC" || { echo "::error::security/selinux/ss/services.c not found"; exit 1; }
+          if ! grep -q 'bool ksu_selinux_hide_enabled' "$SVC"; then
+            cat >> "$SVC" <<'KSU_SVCCOMPAT_EOF'
+
+          /* ksu vendor selinux_hide compat vendor selinuxfs.c/hooks.c BakaSU 
+          * SukiSU builtin 5.4 >=5.10 
+          * fake_state sus_type perl 
+          * extern include cache.h __read_mostly 
+           * jump_label.h（DEFINE_STATIC_KEY_FALSE）、mm.h（alloc_page/page_address）；
+          * mutex.h bool/NULL 
+          * enabled/running false = 
+          * late_initcall fake_status true vendor my_write_access
+          * / my_write_context / my_setprocattr / my_sel_open_handle_status app uid
+          * >=10000 susfs uid<10000 sus_type
+          * /access /context -EINVAL avd */
+
+          /* enabled my_sel_open_handle_status uid>=10000 fake_status 
+          * running my_write_access / my_write_context / my_setprocattr
+          * susfs uid>=10000 false 
+          * late_initcall fake_status true 
+          * */
+          bool ksu_selinux_hide_enabled __read_mostly = false;
+          bool ksu_selinux_hide_running __read_mostly = false;
+
+          /* vendor: extern struct static_key_false ...; selinuxfs.c:262 
+          * !fake_status */
+          DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
+
+          /* BakaSU: __maybe_static struct page *fake_status = NULL */
+          struct page *fake_status = NULL;
+
+          /* BakaSU vendor extern struct mutex * vendor 
+          * lock/unlock fake_status */
+          struct mutex *ksu_selinux_status_lock = NULL;
+
+          /* stock my_sel_open_handle_status app uid 
+          * slim5 KernelSU PR #3647 + 4.6.x 
+          * <6.10 5.4 stock status 
+          * {sequence=0, policyload=0} update
+          * page==NULL stock reload slim2-4 
+          * {sequence=2, policyload=1} 6.10+ 
+          * "sequence/policyload unexpected" 
+          * version/deny_unknown stock 5.4 
+          * 5.4 selinux_kernel_status_page() status_lock
+          * ss/status.c:47 → →
+          * late_initcall → init → bootloop
+          * late_initcall vendor 
+          * selinuxfs.c:263 
+          * */
+          void initialize_fake_status(void)
+          {
+          struct selinux_kernel_status *fake, *real = NULL;
+          struct page *new_page;
+
+          if (fake_status)
+          return;
+          if (!selinux_state.ss)
+          return;
+
+          if (selinux_state.ss->status_page)
+          real = page_address(selinux_state.ss->status_page);
+
+          new_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+          if (!new_page) {
+          pr_debug("selinux: status page alloc failed\n");
+          return;
+          }
+          fake = page_address(new_page);
+          fake->version = real ? real->version : SELINUX_KERNEL_STATUS_VERSION;
+          /* stock 5.4 {sequence=0, policyload=0} <6.10 */
+          fake->sequence = 0;
+          fake->enforcing = 1;
+          fake->policyload = 0;
+          fake->deny_unknown = real ? real->deny_unknown : 1;
+
+          fake_status = new_page;
+          pr_debug("selinux: status page installed\n");
+          }
+
+          /* enabled/running 
+          * no-op open 
+          * */
+          static int __init bakasu_fake_status_init(void)
+          {
+          static_key_enable(&fake_status_initialize_key.key);
+          initialize_fake_status();
+          if (fake_status) {
+          ksu_selinux_hide_enabled = true;
+          ksu_selinux_hide_running = true;
+          pr_debug("selinux: status view active\n");
+          } else {
+          pr_debug("selinux: status view unavailable\n");
+          }
+          return 0;
+          }
+          late_initcall(bakasu_fake_status_init);
+
+          /* slim5 stock 5.4 {sequence=0, policyload=0} 
+          * slim4 seqno=0 policyload=1 KSU 5 
+          * reset_avc_cache(0) sequence 16 1/1 
+          * <6.10 stock stock {0,0} 
+          * late_initcall selinux_kernel_status_page()
+          * status_lock 
+          * 
+          * setenforce / reload stock */
+          static int __init ksu_real_status_normalize(void)
+          {
+          struct selinux_kernel_status *st;
+          struct page *pg;
+
+          if (!selinux_state.ss)
+          return 0;
+          pg = selinux_kernel_status_page(&selinux_state);
+          if (!pg) {
+          pr_debug("selinux: status page alloc failed\n");
+          return 0;
+          }
+          st = page_address(pg);
+          pr_debug("selinux: status snapshot seq=%u enforcing=%u policyload=%u\n",
+          st->sequence, st->enforcing, st->policyload);
+          st->sequence = 0;
+          st->policyload = 0;
+          pr_debug("selinux: status normalized {seq=0, policyload=0}\n");
+          return 0;
+          }
+          late_initcall(ksu_real_status_normalize);
+          KSU_SVCCOMPAT_EOF
+          fi
+          for sym in ksu_selinux_hide_enabled ksu_selinux_hide_running \
+                     fake_status_initialize_key fake_status \
+                     ksu_selinux_status_lock initialize_fake_status; do
+            grep -q "\b$sym\b" "$SVC" || { echo "::error::services.c missing symbol $sym"; exit 1; }
+          done
+          echo "-- 6 vendor selinux_hide symbols defined in security/selinux/ss/services.c"
+
+
+      - name: Symmetrize statx syscall timing (slim46)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim46 statx kernelsu detected manual hook =="
+          ST="fs/stat.c"
+          test -f "$ST" || { echo "::error::fs/stat.c not found"; exit 1; }
+          python3 - "$ST" <<'SLIM45STATX_EOF'
+          import sys, re
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim46: statx timing symmetry' in s:
+              print('statx symmetry already present - skipping')
+              sys.exit(0)
+
+          idx = s.find('ksu_handle_stat(')
+          if idx == -1:
+              nb = re.search(r'SYSCALL_DEFINE\d\(newfstatat,.*?\n\}', s, re.S)
+              dump = nb.group(0) if nb else '(newfstatat syscall not found either)'
+              sys.exit('::error::no ksu_handle_stat call in fs/stat.c. '
+                       'newfstatat body dump:\n%s' % dump)
+          line_start = s.rfind('\n', 0, idx) + 1
+          stmt_lines = [s[line_start:s.find('\n', idx)].strip()]
+
+          walk = line_start
+          while True:
+              ps = s.rfind('\n', 0, walk - 1) + 1
+              pe = walk
+              prev = s[ps:pe].strip()
+              if prev.startswith('if ') and ('static_branch' in prev or 'ksu_' in prev):
+                  stmt_lines.insert(0, prev)
+                  walk = ps
+                  continue
+              break
+
+          guard = None
+          for _ in range(12):
+              ps = s.rfind('\n', 0, walk - 1) + 1
+              pe = walk
+              prev = s[ps:pe].strip()
+              if re.match(r'#\s*endif', prev):
+                  break
+              if re.match(r'#\s*(if|ifdef|ifndef)\b', prev):
+                  guard = prev
+                  break
+              walk = ps
+          if guard:
+              stmt_lines.insert(0, guard)
+              stmt_lines.append('#endif')
+          print('-- mirrored statement from newfstatat (guard=%s):' % (guard or 'none'))
+          for l in stmt_lines:
+              print('   | ' + l)
+
+          sm = re.search(r'(?m)^SYSCALL_DEFINE5\(statx,', s)
+          if not sm:
+              sys.exit('::error::SYSCALL_DEFINE5(statx) not found in fs/stat.c. '
+                       'SYSCALL_DEFINE lines:\n%s' % '\n'.join(
+                           l for l in s.splitlines() if 'SYSCALL_DEFINE' in l and 'statx' in l))
+          next_def = s.find('\nSYSCALL_DEFINE', sm.end())
+          body = s[sm.end(): next_def if next_def != -1 else len(s)]
+          if 'ksu_handle_stat' in body:
+              print('statx already hooked upstream - skipping insertion')
+              sys.exit(0)
+          vpos = s.find('vfs_statx(', sm.end())
+          if vpos == -1:
+              sys.exit('::error::vfs_statx call not found after SYSCALL_DEFINE5(statx). '
+                       'Body dump:\n%s' % body[:1200])
+          vls = s.rfind('\n', 0, vpos) + 1
+          vindent = re.match(r'[ \t]*', s[vls:s.find('\n', vls)]).group(0)
+
+          stmt_lines = [re.sub(r'\bflag\b', 'flags', l) for l in stmt_lines]
+          insert = (
+              vindent + '/* slim46: statx timing symmetry - mirror the newfstatat hook so the\n'
+              + vindent + ' * newfstatat:statx total-time ratio (Chunqiu: >1.2 = KSU present)\n'
+              + vindent + ' * collapses to ~1.0; statx view also gains the same su-path filter. */\n'
+              + '\n'.join(vindent + l for l in stmt_lines) + '\n'
+          )
+          s = s[:vls] + insert + s[vls:]
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('fs/stat.c: statx hook mirrored from newfstatat (guard=%s) -> ratio ~1.0' % (guard or 'none'))
+          SLIM45STATX_EOF
+          grep -q 'slim46: statx timing symmetry' "$ST" || { echo "::error::slim46 statx symmetry patch failed"; exit 1; }
+          echo "-- statx timing symmetry applied (newfstatat:statx ratio -> ~1.0)"
+
+
+      - name: Instrument sys_reboot dispatch (slim8/slim22, probe log opt-in)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim22 reboot + uid =="
+          DIS="SukiSU_src/kernel/supercall/dispatch.c"
+          test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
+          LOG_PROBE="${{ inputs.probe_log || 'false' }}"
+          python3 - "$DIS" "$LOG_PROBE" <<'PYEOF'
+          import sys
+          path, log_probe = sys.argv[1], sys.argv[2].strip().lower() == 'true'
+          src = open(path).read()
+
+          if log_probe and 'reboot: magic1' not in src:
+              key = "    if (magic1 != KSU_INSTALL_MAGIC1) {"
+              assert src.count(key) == 1, 'magic1 check not unique: %d' % src.count(key)
+              i = src.index(key)
+              close = "\n    }\n"
+              j = src.index(close, i) + len(close)
+              ins = ('    pr_info_ratelimited("reboot: magic1=%#x magic2=%#x cmd=%u uid=%u\\n",\n'
+                     '                        magic1, magic2, cmd, current_uid().val);\n')
+              src = src[:j] + ins + src[j:]
+
+          old_susfs = "if (magic2 == SUSFS_MAGIC && current_uid().val == 0) {"
+          new_susfs = ("if (magic2 == SUSFS_MAGIC &&\n"
+                       "        current_uid().val == 0) {")
+          assert src.count(old_susfs) == 1, 'susfs branch anchor not unique: %d' % src.count(old_susfs)
+          src = src.replace(old_susfs, new_susfs)
+
+          open(path, 'w').write(src)
+          print('probe log %s; uid read reorder applied' % ('ON' if log_probe else 'OFF'))
+          PYEOF
+          grep -q 'current_uid().val == 0' "$DIS" \
+            || { echo "::error::uid reorder not applied"; exit 1; }
+          grep -q 'bakasu anti-detect' "$DIS" \
+            || { echo "::error::reboot gate patch missing"; exit 1; }
+          if [ "$LOG_PROBE" = "true" ]; then
+            grep -q 'reboot: magic1' "$DIS" \
+              || { echo "::error::probe log requested but not inserted"; exit 1; }
+          else
+            ! grep -q 'reboot: magic1' "$DIS" \
+              || { echo "::error::probe log present although probe_log=false"; exit 1; }
+          fi
+          echo "-- dispatch.c instrumented (probe log=$LOG_PROBE); gate intact"
+
+      - name: Backport sus_type/avd hiding into vendor 5.4 susfs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== 6.6-dev sus_type/avd vendor 5.4 =="
+          if ! grep -q 'susfs_is_sus_type_rcu' fs/susfs.c; then
+            echo "-- backporting sus_type/avd hiding into vendor 5.4 susfs"
+            cat >> fs/susfs.c <<'SUSTYPE_EOF'
+
+          /* sus_type: backported from susfs4ksu gki-android15-6.6-dev */
+          static DEFINE_MUTEX(susfs_mutex_lock_sus_type);
+          static DEFINE_HASHTABLE(SUS_TYPE_HLIST, 10);
+
+          struct st_susfs_sus_type_hlist {
+          struct hlist_node                        node;
+          };
+
+          int susfs_add_sus_type(const char *secctx, u32 type_value) {
+          struct st_susfs_sus_type_hlist *new_entry, *tmp_entry;
+          struct hlist_node *tmp_hlist_node;
+          int err = 0;
+
+          mutex_lock(&susfs_mutex_lock_sus_type);
+          hash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {
+          SUSFS_LOGE("secctx '%s', type_value '%u', was added before already\n",
+          secctx, type_value);
+          err = -EINVAL;
+          goto unlock;
+          }
+
+          new_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);
+          if (!new_entry) {
+          err = -ENOMEM;
+          goto unlock;
+          }
+
+          hash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);
+          SUSFS_LOGI("secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\n",
+          secctx, type_value);
+          unlock:
+          mutex_unlock(&susfs_mutex_lock_sus_type);
+          return err;
+          }
+
+          bool susfs_is_sus_type_rcu(u32 type_value) {
+          struct st_susfs_sus_type_hlist *entry = NULL;
+
+          hash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {
+          return true;
+          }
+          return false;
+          }
+
+          static DEFINE_MUTEX(susfs_mutex_lock_sus_avd_allowed_hlist);
+          static DEFINE_HASHTABLE(SUS_AVD_ALLOWED_HLIST, 18);
+
+          struct susfs_sus_av_rule {
+          struct hlist_node node;
+          u32 s_type;
+          u32 t_type;
+          u32 c_type;
+          u32 orig_avd_allowed;
+          };
+
+          static inline u32 susfs_av_rule_hash(u32 ssid, u32 tsid, u16 tclass)
+          {
+          u32 h;
+
+          h = hash_32(ssid, 32);
+          h ^= rol32(hash_32(tsid, 32), 13);
+          h ^= rol32(hash_32((u32)tclass, 32), 19);
+
+          h += h << 13;
+          h ^= h >> 7;
+          h += h << 17;
+          h ^= h >> 5;
+
+          return h;
+          }
+
+          int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed)
+          {
+          struct susfs_sus_av_rule *entry, *tmp_entry;
+          struct hlist_node *tmp_hlist_node;
+          int err = 0;
+          u32 key;
+
+          mutex_lock(&susfs_mutex_lock_sus_avd_allowed_hlist);
+
+          entry = kzalloc(sizeof(*entry), GFP_ATOMIC);
+          if (!entry) {
+          err = -ENOMEM;
+          goto unlock;
+          }
+
+          key = susfs_av_rule_hash(s_type, t_type, c_type);
+          hash_for_each_possible_safe(SUS_AVD_ALLOWED_HLIST, tmp_entry, tmp_hlist_node, node, key) {
+          if (tmp_entry->s_type == s_type &&
+              tmp_entry->t_type == t_type &&
+              tmp_entry->c_type == c_type)
+          {
+          /* Do not apply any new orig_avd_allowed for matched entry. */
+          kfree(entry);
+          goto unlock;
+          }
+          }
+
+          entry->s_type = s_type;
+          entry->t_type = t_type;
+          entry->c_type = c_type;
+          entry->orig_avd_allowed = orig_avd_allowed;
+
+          hash_add_rcu(SUS_AVD_ALLOWED_HLIST, &entry->node, key);
+          SUSFS_LOGI("av_rule '%u %u %u %u' has been added to SUS_AVD_ALLOWED_HLIST\n",
+          s_type, t_type, c_type, orig_avd_allowed);
+          unlock:
+          mutex_unlock(&susfs_mutex_lock_sus_avd_allowed_hlist);
+          return err;
+          }
+
+          void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed)
+          {
+          struct susfs_sus_av_rule *entry;
+          u32 key = susfs_av_rule_hash(s_type, t_type, c_type);
+
+          hash_for_each_possible_rcu(SUS_AVD_ALLOWED_HLIST, entry, node, key) {
+          if (entry->s_type == s_type &&
+              entry->t_type == t_type &&
+              entry->c_type == c_type)
+          {
+          *avd_allowed = entry->orig_avd_allowed;
+          return;
+          }
+          }
+          }
+          SUSTYPE_EOF
+          else
+            echo "-- fs/susfs.c sus_type hiding already present, skipping"
+          fi
+
+          if ! grep -q 'susfs_string_to_context_struct' security/selinux/ss/services.c; then
+            echo "-- backporting susfs_string_to_context_struct + avd helpers into services.c"
+            cat >> security/selinux/ss/services.c <<'SUSAVD_EOF'
+
+          /* sus_type hiding: backported from susfs4ksu gki-android15-6.6-dev (5.4 rwlock model) */
+          extern bool susfs_is_sus_type_rcu(u32 sid);
+          extern void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed);
+
+          static int susfs_string_to_context_struct(struct policydb *pol,
+              struct sidtab *sidtabp,
+              char *scontext,
+              struct context *ctx,
+              u32 def_sid)
+          {
+          struct role_datum *role;
+          struct type_datum *typdatum;
+          struct user_datum *usrdatum;
+          char *scontextp, *p, oldc;
+          int rc = 0;
+
+          context_init(ctx);
+
+          /* Parse the security context. */
+
+          rc = -EINVAL;
+          scontextp = (char *) scontext;
+
+          /* Extract the user. */
+          p = scontextp;
+          while (*p && *p != ':')
+          p++;
+
+          if (*p == 0)
+          goto out;
+
+          *p++ = 0;
+
+          usrdatum = hashtab_search(pol->p_users.table, scontextp);
+          if (!usrdatum)
+          goto out;
+
+          ctx->user = usrdatum->value;
+
+          /* Extract role. */
+          scontextp = p;
+          while (*p && *p != ':')
+          p++;
+
+          if (*p == 0)
+          goto out;
+
+          *p++ = 0;
+
+          role = hashtab_search(pol->p_roles.table, scontextp);
+          if (!role)
+          goto out;
+          ctx->role = role->value;
+
+          /* Extract type. */
+          scontextp = p;
+          while (*p && *p != ':')
+          p++;
+          oldc = *p;
+          *p++ = 0;
+
+          typdatum = hashtab_search(pol->p_types.table, scontextp);
+          if (!typdatum || typdatum->attribute)
+          goto out;
+          if (likely(susfs_is_sus_type_rcu(typdatum->value)))
+          goto out;
+
+          ctx->type = typdatum->value;
+
+          rc = mls_context_to_sid(pol, oldc, p, ctx, sidtabp, def_sid);
+          if (rc)
+          goto out;
+
+          /* Check the validity of the new context. */
+          rc = -EINVAL;
+          if (!policydb_context_isvalid(pol, ctx))
+          goto out;
+          rc = 0;
+          out:
+          if (rc)
+          context_destroy(ctx);
+          return rc;
+          }
+
+          static int susfs_security_context_to_sid_core(const char *scontext, u32 scontext_len,
+          u32 *sid, u32 def_sid, gfp_t gfp_flags,
+          int force)
+          {
+          struct policydb *policydb;
+          struct sidtab *sidtab;
+          char *scontext2, *str = NULL;
+          struct context context;
+          int rc = 0;
+
+          /* An empty security context is never valid. */
+          if (!scontext_len)
+          return -EINVAL;
+
+          /* Copy the string to allow changes and ensure a NUL terminator */
+          scontext2 = kmemdup_nul(scontext, scontext_len, gfp_flags);
+          if (!scontext2)
+          return -ENOMEM;
+
+          if (!selinux_state.initialized) {
+          int i;
+
+          for (i = 1; i < SECINITSID_NUM; i++) {
+          if (!strcmp(initial_sid_to_string[i], scontext2)) {
+          *sid = i;
+          goto out;
+          }
+          }
+          *sid = SECINITSID_KERNEL;
+          goto out;
+          }
+          *sid = SECSID_NULL;
+
+          if (force) {
+          /* Save another copy for storing in uninterpreted form */
+          rc = -ENOMEM;
+          str = kstrdup(scontext2, gfp_flags);
+          if (!str)
+          goto out;
+          }
+          read_lock(&selinux_state.ss->policy_rwlock);
+          policydb = &selinux_state.ss->policydb;
+          sidtab = selinux_state.ss->sidtab;
+          rc = susfs_string_to_context_struct(policydb, sidtab, scontext2,
+                &context, def_sid);
+          if (rc == -EINVAL && force) {
+          context.str = str;
+          context.len = strlen(str) + 1;
+          str = NULL;
+          } else if (rc)
+          goto out_unlock;
+          rc = context_add_hash(policydb, &context);
+          if (rc)
+          goto out_unlock;
+          rc = sidtab_context_to_sid(sidtab, &context, sid);
+          context_destroy(&context);
+          out_unlock:
+          read_unlock(&selinux_state.ss->policy_rwlock);
+          out:
+          kfree(scontext2);
+          kfree(str);
+          return rc;
+          }
+
+          int susfs_security_context_to_sid(const char *scontext, u32 scontext_len, u32 *sid,
+              gfp_t gfp)
+          {
+          return susfs_security_context_to_sid_core(scontext, scontext_len,
+              sid, SECSID_NULL, gfp, 0);
+          }
+
+          int susfs_security_context_str_to_sid(const char *scontext, u32 *sid, gfp_t gfp)
+          {
+          return susfs_security_context_to_sid(scontext, strlen(scontext),
+                 sid, gfp);
+          }
+
+          void susfs_security_compute_av_user(u32 ssid,
+                u32 tsid,
+                u16 tclass,
+                struct av_decision *avd)
+          {
+          struct policydb *policydb;
+          struct sidtab *sidtab;
+          struct context *scontext = NULL, *tcontext = NULL;
+
+          read_lock(&selinux_state.ss->policy_rwlock);
+          avd_init(&selinux_state, avd);
+          if (!selinux_state.initialized)
+          goto allow;
+
+          policydb = &selinux_state.ss->policydb;
+          sidtab = selinux_state.ss->sidtab;
+
+          scontext = sidtab_search(sidtab, ssid);
+          if (!scontext) {
+          pr_err("SELinux: %s:  unrecognized SID %d\n",
+                 __func__, ssid);
+          goto out;
+          }
+
+          /* permissive domain? */
+          if (ebitmap_get_bit(&policydb->permissive_map, scontext->type))
+          avd->flags |= AVD_FLAGS_PERMISSIVE;
+
+          tcontext = sidtab_search(sidtab, tsid);
+          if (!tcontext) {
+          pr_err("SELinux: %s:  unrecognized SID %d\n",
+                 __func__, tsid);
+          goto out;
+          }
+
+          if (unlikely(!tclass)) {
+          if (policydb->allow_unknown)
+          goto allow;
+          goto out;
+          }
+
+          context_struct_compute_av(policydb, scontext, tcontext, tclass, avd,
+            NULL);
+          susfs_spoof_avd_allowed_rcu(scontext->type, tcontext->type, tclass,
+              &avd->allowed);
+           out:
+          read_unlock(&selinux_state.ss->policy_rwlock);
+          return;
+          allow:
+          avd->allowed = 0xffffffff;
+          goto out;
+          }
+          SUSAVD_EOF
+          else
+            echo "-- services.c susfs_string_to_context_struct already present, skipping"
+          fi
+
+          perl -0pi -e 's/security_context_to_sid\(&fake_state, buf, size, &sid, GFP_KERNEL\);/susfs_security_context_to_sid(buf, size, &sid, GFP_KERNEL);/; s/security_sid_to_context\(&fake_state, sid, &canon, &len\);/security_sid_to_context(&selinux_state, sid, &canon, &len);/; s/security_context_str_to_sid\(&fake_state, scon, &ssid, GFP_KERNEL\);/susfs_security_context_str_to_sid(scon, &ssid, GFP_KERNEL);/; s/security_context_str_to_sid\(&fake_state, tcon, &tsid, GFP_KERNEL\);/susfs_security_context_str_to_sid(tcon, &tsid, GFP_KERNEL);/; s/security_compute_av_user\(&fake_state, ssid, tsid, tclass, &avd\);/susfs_security_compute_av_user(ssid, tsid, tclass, &avd);/; s/security_context_to_sid\(&fake_state, value, size,\s*&sid, GFP_KERNEL\);/susfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);/s' \
+            security/selinux/selinuxfs.c security/selinux/hooks.c
+          grep -q 'int susfs_add_sus_type(const char \*secctx' fs/susfs.c \
+            && grep -q 'int susfs_add_sus_avd_allowed_by_type(u32 s_type' fs/susfs.c \
+            && grep -q 'bool susfs_is_sus_type_rcu(u32 type_value)' fs/susfs.c \
+            && grep -q 'void susfs_spoof_avd_allowed_rcu' fs/susfs.c \
+            && grep -q 'void susfs_security_compute_av_user(u32 ssid' security/selinux/ss/services.c \
+            && grep -q 'susfs_string_to_context_struct' security/selinux/ss/services.c \
+            && grep -q 'susfs_security_context_to_sid(buf, size' security/selinux/selinuxfs.c \
+            && grep -q 'susfs_security_compute_av_user(ssid' security/selinux/selinuxfs.c \
+            && grep -q 'susfs_security_context_to_sid(value, size' security/selinux/hooks.c \
+            && ! grep -q 'security_compute_av_user(&fake_state' security/selinux/selinuxfs.c \
+            || { echo "::error::sus_type backport verification failed"; exit 1; }
+
+      - name: Seal reboot supercall oracle for non-root (slim55)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim55 reboot supercall oracle detected ==="
+          DIS="SukiSU_src/kernel/supercall/dispatch.c"
+          test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
+          if grep -q 'bakasu anti-detect' "$DIS"; then
+          echo "-- reboot_gate=true Integrate slim55 "
+            grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$DIS" \
+              || { echo "::error::reboot gate authorization check missing"; exit 1; }
+            [ "$(grep -c 'return ksu_supercall_reboot_handler(arg);' "$DIS")" = "1" ] \
+              || { echo "::error::reboot gate call-site count unexpected"; exit 1; }
+            echo "-- slim55 verified: reboot(0xDEADBEEF,*) from non-root answers stock -EPERM"
+            exit 0
+          fi
+          python3 - "$DIS" <<'SLIM55REBOOT_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          anchor = (
+              '    if (magic2 == KSU_INSTALL_MAGIC2)\n'
+              '        return ksu_supercall_reboot_handler(arg);\n'
+          )
+          n = s.count(anchor)
+          if n != 1:
+              sys.exit('::error::anchor (KSU_INSTALL_MAGIC2 dispatch site) hits=%d - NOT applied' % n)
+          s = s.replace(anchor, (
+              '    if (magic2 == KSU_INSTALL_MAGIC2) {\n'
+              '        /* bakasu anti-detect (slim55): stock answers -EPERM to any\n'
+              '         * unprivileged reboot() regardless of magic - answering\n'
+              '         * 0 + fd to a non-root caller is the oracle. Gate the\n'
+              '         * bootstrap channel to root and the registered manager;\n'
+              '         * everyone else gets -EINVAL -> orig_flow -> stock\n'
+              '         * ns_capable -> -EPERM, no fd side effect. */\n'
+              '        if (current_uid().val != 0 &&\n'
+              '            !ksu_manager_uid_authorized(current_uid().val))\n'
+              '            return -EINVAL;\n'
+              '        return ksu_supercall_reboot_handler(arg);\n'
+              '    }\n'
+          ), 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('dispatch.c: slim55 reboot oracle gate applied')
+          SLIM55REBOOT_EOF
+          grep -q 'bakasu anti-detect' "$DIS" \
+            || { echo "::error::slim55 reboot gate patch failed"; exit 1; }
+          grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$DIS" \
+            || { echo "::error::reboot gate authorization check missing"; exit 1; }
+          [ "$(grep -c 'return ksu_supercall_reboot_handler(arg);' "$DIS")" = "1" ] \
+            || { echo "::error::reboot gate call-site count unexpected"; exit 1; }
+          echo "-- slim55: reboot(0xDEADBEEF,*) from non-root now answers stock -EPERM"
+      - name: Seal avc oracle - KSU-injected types parse-fail for unprivileged readers (slim54)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim54 avc oracle policydb KSU type root =="
+          SVC="security/selinux/ss/services.c"
+          test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
+          python3 - "$SVC" <<'SLIM54ORACLE_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim54_ksu_type_hidden' in s:
+              print('slim54 avc oracle seal already present - skipping')
+              sys.exit(0)
+
+          helper = (
+              '/* slim54: KSU-injected types (ksud libsepol reload via selinuxfs/load)\n'
+              ' * exist in the live policydb but not in any stock user-build policy.\n'
+              ' * Chunqiu avc oracle probes them with libselinux public API - a\n'
+              ' * successful lookup alone leaks the injection, because stock answers\n'
+              ' * -EINVAL for unknown types. Fail the string parse exactly as a stock\n'
+              ' * kernel would. Covers access/context/setprocattr queries for\n'
+              ' * uid>=10000 readers (whole susfs filter path); root untouched. */\n'
+              'static bool slim54_ksu_type_hidden(const char *name)\n'
+              '{\n'
+              'static const char * const hidden[] = {\n'
+              '"ksu", "ksu_file", "su", "su_file", "magisk", "magisk_file",\n'
+              '};\n'
+              'int i;\n'
+              'for (i = 0; i < ARRAY_SIZE(hidden); i++)\n'
+              'if (!strcmp(name, hidden[i]))\n'
+              'return true;\n'
+              'return false;\n'
+              '}\n'
+              '\n'
+          )
+
+          fn_anchor = 'static int susfs_string_to_context_struct(struct policydb *pol,'
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (susfs_string_to_context_struct def) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+
+          type_anchor = (
+              'typdatum = hashtab_search(pol->p_types.table, scontextp);\n'
+              'if (!typdatum || typdatum->attribute)\n'
+              'goto out;\n'
+              'if (likely(susfs_is_sus_type_rcu(typdatum->value)))\n'
+              'goto out;\n'
+          )
+          n2 = s.count(type_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (susfs type lookup block) hits=%d - NOT applied' % n2)
+          s = s.replace(type_anchor, type_anchor + (
+              '/* slim54: stock has no KSU-injected types - unknown type must\n'
+              ' * parse-fail (-EINVAL), the avc oracle stays silent. */\n'
+              'if (slim54_ksu_type_hidden(scontextp))\n'
+              'goto out;\n'
+          ), 1)
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('services.c: slim54 avc oracle seal applied (6 type names)')
+          SLIM54ORACLE_EOF
+          grep -q 'slim54_ksu_type_hidden' "$SVC" \
+            || { echo "::error::slim54 avc oracle seal patch failed"; exit 1; }
+          N=$(grep -c 'slim54_ksu_type_hidden(scontextp)' "$SVC")
+          [ "$N" = "1" ] || { echo "::error::slim54 call-site count=$N (expected 1)"; exit 1; }
+          echo "-- slim54: KSU-injected types now parse-fail for unprivileged readers; avc oracle answers stock -EINVAL"
+
+      - name: Revert native parse-path avc oracle seal (slim57)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim57 slim56 string_to_context_struct su ==="
+          SVC="security/selinux/ss/services.c"
+          test -f "$SVC" || { echo "::error::services.c not found"; exit 1; }
+          python3 - "$SVC" <<'SLIM57REVERT_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim56_native_parse_seal' not in s:
+              print('slim56 native seal not present - nothing to revert')
+              sys.exit(0)
+
+          fwd = (
+              '#ifdef CONFIG_KSU_SUSFS\n'
+              '/* slim56_native_parse_seal: forward decl - the slim54 KSU type-name\n'
+              ' * seal helper is defined in the susfs backport block at the end of\n'
+              ' * this file; the native parse path below references it so that\n'
+              ' * unprivileged avc-oracle probes stay stock-shaped (-EINVAL)\n'
+              ' * regardless of the SukiSU selinux_hide switch state. */\n'
+              'static bool slim54_ksu_type_hidden(const char *name);\n'
+              '#endif\n'
+              '\n'
+          )
+          seal = (
+              '#ifdef CONFIG_KSU_SUSFS\n'
+              '\t/* slim56_native_parse_seal: same name-list seal as slim54, but on\n'
+              '\t * the NATIVE parse path - the susfs filtered path is gated by\n'
+              '\t * ksu_selinux_hide_running (SukiSU selinux_hide feature, default\n'
+              '\t * off) and was being bypassed entirely; stock answers -EINVAL for\n'
+              '\t * unknown types, so must we. UID-GATED to >=10000: unlike the\n'
+              '\t * susfs filtered path, this native path serves EVERY caller -\n'
+              '\t * root/system parse su/ksu-shaped contexts (init.rc seclabel,\n'
+              '\t * checkcontext, ksud) and must keep stock behaviour. */\n'
+              '\tif (current_uid().val >= 10000 &&\n'
+              '\t    slim54_ksu_type_hidden(scontextp))\n'
+              '\t\tgoto out;\n'
+              '#endif\n'
+          )
+          if fwd in s:
+              s = s.replace(fwd, '', 1)
+          else:
+              sys.exit('::error::slim56 fwd decl block not found verbatim - manual review needed')
+          if seal in s:
+              s = s.replace(seal, '', 1)
+          else:
+              sys.exit('::error::slim56 seal block not found verbatim - manual review needed')
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('services.c: slim56 native parse-path seal reverted')
+          SLIM57REVERT_EOF
+          N=$(grep -c 'slim56_native_parse_seal' "$SVC" || true)
+          [ "$N" = "0" ] || { echo "::error::slim56 marker count=$N after revert (expected 0)"; exit 1; }
+          echo "-- slim57: native string_to_context_struct fully restored (setprocattr/su chain stock again)"
+
+      - name: Seal avc-oracle nodes + stock-permission precheck (unprivileged callers get stock EACCES before any seal) + su-deny (slim59.4)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim59 avc oracle uid =uid0 app_zygote + su deny + create/relabel/member/validatetrans =="
+          SF="security/selinux/selinuxfs.c"
+          test -f "$SF" || { echo "::error::selinuxfs.c not found"; exit 1; }
+          python3 - "$SF" <<'SLIM57SEAL_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim57_has_ksu_type' in s or 'slim58_has_ksu_type' in s:
+              print('slim57 entry-node seal already present - skipping')
+              sys.exit(0)
+
+          helper = (
+              '/* slim58: avc-oracle entry-node seal. Chunqiu probes the live\n'
+              ' * policydb by writing KSU-injected type names (ksu/ksu_file, also\n'
+              ' * su/su_file/magisk/magisk_file) into the selinuxfs access/context/\n'
+              ' * user nodes via libselinux public API - stock answers -EINVAL\n'
+              ' * because those types do not exist in any stock user-build policy.\n'
+              ' * Colon-delimited matching. NOTE: ":su:" is deliberately NOT here -\n'
+              ' * the su type EXISTS in stock policy, so blocking it would\n'
+              ' * diverge from stock on transition probes (slim58 fix); only\n'
+              ' * live-only types (ksu/ksu_file/su_key) are blocked. Writes\n'
+              ' * only - never reads; the su\n'
+              ' * privilege chain (setprocattr) does not pass through these nodes. */\n'
+              '#ifdef CONFIG_KSU_SUSFS\n'
+              'static bool slim58_has_ksu_type(const char *s)\n'
+              '{\n'
+              'static const char * const pats[] = {\n'
+              '":ksu:", ":ksu_file:", ":su_key:", ":su_file:", ":magisk:", ":magisk_file:",\n'
+              '};\n'
+              'int i;\n'
+              'for (i = 0; i < ARRAY_SIZE(pats); i++)\n'
+              'if (strstr(s, pats[i]))\n'
+              'return true;\n'
+              'return false;\n'
+              '}\n'
+              '\n'
+              '/* slim59: su type EXISTS in stock policy but with ZERO allow rules\n'
+              ' * (all stock su rules are vendor dontaudit), while the live policydb\n'
+              ' * carries KSU/ksud-injected su allow rules (shell->su transition,\n'
+              ' * su->shell_exec/toolbox_exec/servicemanager_prop/system_server/\n'
+              ' * heapprofd). Access-node queries involving su must answer\n'
+              ' * stock-shaped DENY decisions, not live decisions (sel_write_access);\n'
+              ' * validatetrans involving su always denies on stock (-EACCES). */\n'
+              'static bool slim58_has_su_type(const char *s)\n'
+              '{\n'
+              'return strstr(s, ":su:") != NULL;\n'
+              '}\n'
+              '#endif\n'
+              '\n'
+          )
+
+          import re
+
+          def precheck_block(indent, perm, node):
+              return (
+                  indent + '\t{\n'
+                  + indent + '\t\t/* slim59.4: stock-permission precheck BEFORE any buffer\n'
+                  + indent + '\t\t * inspection: unprivileged callers must receive the\n'
+                  + indent + '\t\t * stock -EACCES, not the sealed -EINVAL (the 4.6.4\n'
+                  + indent + '\t\t * detector flags the ERROR CODE divergence). */\n'
+                  + indent + '\t\tssize_t plen;\n'
+                  + indent + '\t\tplen = avc_has_perm(&selinux_state, current_sid(),\n'
+                  + indent + '\t\t\t\t    SECINITSID_SECURITY, SECCLASS_SECURITY,\n'
+                  + indent + '\t\t\t\t    ' + perm + ', NULL);\n'
+                  + indent + '\t\tif (plen) {\n'
+                  + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
+                  + indent + '\t\t\t\t"ksu_oracle: precheck-deny uid=%u comm=%s node=%s\\n",\n'
+                  + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '");\n'
+                  + indent + '\t\t\treturn plen;\n'
+                  + indent + '\t\t}\n'
+                  + indent + '\t}\n'
+              )
+
+          def seal_block(indent, node, tcon_target, perm):
+              if tcon_target:
+                  return (
+                      '#ifdef CONFIG_KSU_SUSFS\n'
+                      + indent + '{\n'
+                      + precheck_block(indent, perm, node)
+                      + indent + '\t/* slim59.2/59.3 two-layer seal for "scon tcon ..." nodes.\n'
+                      + indent + '\t * Layer 1 (slim59.2, tcon): the 2nd space-delimited token\n'
+                      + indent + '\t * (target context) carries a live-only type -> -EINVAL\n'
+                      + indent + '\t * (= stock "unknown type"; 59.1 dmesg: init/servicemanager\n'
+                      + indent + '\t * legit queries carry stock tcons, detector probes carry\n'
+                      + indent + '\t * live-only tcons). Layer 2 (slim59.3, scon): the 1st token\n'
+                      + indent + '\t * (source context) carries a live-only type with a stock\n'
+                      + indent + '\t * tcon - stock answers -EINVAL (unknown SOURCE type), but\n'
+                      + indent + '\t * the live policydb parses it and returns a DECISION: the\n'
+                      + indent + '\t * v13 probe never covered this shape and any caller (the\n'
+                      + indent + '\t * detector included) can craft it - "query succeeded" is\n'
+                      + indent + '\t * itself a DirtySepolicy leak. BUT init (KSU bootstrap\n'
+                      + indent + '\t * chain) legitimately queries scon=u:r:ksu:s0 and needs the\n'
+                      + indent + '\t * live answer (59.1 dmesg proof: sealing it broke KSU boot\n'
+                      + indent + '\t * -> LSPosed dead + superuser spinner). Gate by the\n'
+                      + indent + '\t * CALLER\'s OWN SELinux domain: init/servicemanager/ksu/su\n'
+                      + indent + '\t * pass through, everyone else - the uid-0 app_zygote\n'
+                      + indent + '\t * detector included - gets the stock -EINVAL. Baseline\n'
+                      + indent + '\t * proof: the healthy slim58 already sealed every uid>=10000\n'
+                      + indent + '\t * caller, so sealing non-allowlisted callers is proven\n'
+                      + indent + '\t * harmless. gnu89: all decls at block top. Every trigger\n'
+                      + indent + '\t * and every allowlisted pass is logged (tag ksu_oracle). */\n'
+                      + indent + '\tif (size > 0) {\n'
+                      + indent + '\t\tchar kbuf[288];\n'
+                      + indent + '\t\tchar sbuf[128];\n'
+                      + indent + '\t\tchar tbuf[128];\n'
+                      + indent + '\t\tsize_t kn = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n'
+                      + indent + '\t\tsize_t ss, sp, tn;\n'
+                      + indent + '\t\tmemcpy(kbuf, buf, kn);\n'
+                      + indent + '\t\tkbuf[kn] = \'\\0\';\n'
+                      + indent + '\t\tss = 0;\n'
+                      + indent + '\t\ttn = 0;\n'
+                      + indent + '\t\twhile (ss < kn && kbuf[ss] != \' \' && tn < sizeof(sbuf) - 1) {\n'
+                      + indent + '\t\t\tsbuf[tn] = kbuf[ss];\n'
+                      + indent + '\t\t\ttn++;\n'
+                      + indent + '\t\t\tss++;\n'
+                      + indent + '\t\t}\n'
+                      + indent + '\t\tsbuf[tn] = \'\\0\';\n'
+                      + indent + '\t\tsp = ss;\n'
+                      + indent + '\t\ttn = 0;\n'
+                      + indent + '\t\tif (sp < kn)\n'
+                      + indent + '\t\t\tsp++;\n'
+                      + indent + '\t\twhile (sp + tn < kn && kbuf[sp + tn] != \' \' &&\n'
+                      + indent + '\t\t\ttn < sizeof(tbuf) - 1) {\n'
+                      + indent + '\t\t\ttbuf[tn] = kbuf[sp + tn];\n'
+                      + indent + '\t\t\ttn++;\n'
+                      + indent + '\t\t}\n'
+                      + indent + '\t\ttbuf[tn] = \'\\0\';\n'
+                      + indent + '\t\tif (slim58_has_ksu_type(tbuf)) {\n'
+                      + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
+                      + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s tcon=%s buf=%.96s\\n",\n'
+                      + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", tbuf, kbuf);\n'
+                      + indent + '\t\t\treturn -EINVAL;\n'
+                      + indent + '\t\t}\n'
+                      + indent + '\t\tif (slim58_has_ksu_type(sbuf)) {\n'
+                      + indent + '\t\t\tu32 csid = current_sid();\n'
+                      + indent + '\t\t\tchar *cp = NULL;\n'
+                      + indent + '\t\t\tu32 cl = 0;\n'
+                      + indent + '\t\t\tint allow = 0;\n'
+                      + indent + '\t\t\tif (!security_sid_to_context(&selinux_state, csid,\n'
+                      + indent + '\t\t\t\t\t\t     &cp, &cl)) {\n'
+                      + indent + '\t\t\t\tallow = !strncmp(cp, "u:r:init:s0", 11) ||\n'
+                      + indent + '\t\t\t\t\t!strncmp(cp, "u:r:servicemanager:s0", 21) ||\n'
+                      + indent + '\t\t\t\t\t!strncmp(cp, "u:r:ksu:s0", 10) ||\n'
+                      + indent + '\t\t\t\t\t!strncmp(cp, "u:r:su:s0", 9);\n'
+                      + indent + '\t\t\t\tkfree(cp);\n'
+                      + indent + '\t\t\t}\n'
+                      + indent + '\t\t\tif (allow) {\n'
+                      + indent + '\t\t\t\tprintk_ratelimited(KERN_INFO\n'
+                      + indent + '\t\t\t\t\t"ksu_oracle: scon-pass uid=%u comm=%s node=%s scon=%s\\n",\n'
+                      + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf);\n'
+                      + indent + '\t\t\t} else {\n'
+                      + indent + '\t\t\t\tprintk_ratelimited(KERN_INFO\n'
+                      + indent + '\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s scon=%s buf=%.96s\\n",\n'
+                      + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf, kbuf);\n'
+                      + indent + '\t\t\t\treturn -EINVAL;\n'
+                      + indent + '\t\t\t}\n'
+                      + indent + '\t\t}\n'
+                      + indent + '\t}\n'
+                      + indent + '}\n'
+                      + '#endif\n'
+                  )
+              return (
+                  '#ifdef CONFIG_KSU_SUSFS\n'
+                  + indent + '{\n'
+                  + precheck_block(indent, perm, node)
+                  + indent + '\t/* slim59.2: whole-buffer seal (context/user nodes). context:\n'
+                  + indent + '\t * the ENTIRE buffer IS the target context - equivalent to\n'
+                  + indent + '\t * tcon targeting. user/validatetrans: zero legit callers\n'
+                  + indent + '\t * observed, and the known-good slim58 baseline already\n'
+                  + indent + '\t * sealed every uid>=10000 trigger on these nodes - proven\n'
+                  + indent + '\t * harmless by the healthy baseline. Trigger logged\n'
+                  + indent + '\t * (tag ksu_oracle) for forensics. */\n'
+                  + indent + '\tif (size > 0) {\n'
+                  + indent + '\t\tchar kbuf[288];\n'
+                  + indent + '\t\tsize_t kn = size < sizeof(kbuf) - 1 ? size : sizeof(kbuf) - 1;\n'
+                  + indent + '\t\tmemcpy(kbuf, buf, kn);\n'
+                  + indent + '\t\tkbuf[kn] = \'\\0\';\n'
+                  + indent + '\t\tif (slim58_has_ksu_type(kbuf)) {\n'
+                  + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
+                  + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s buf=%.96s\\n",\n'
+                  + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", kbuf);\n'
+                  + indent + '\t\t\treturn -EINVAL;\n'
+                  + indent + '\t\t}\n'
+                  + indent + '\t}\n'
+                  + indent + '}\n'
+                  + '#endif\n'
+              )
+
+          def find_def_line(text, fn):
+              out = []
+              for m in re.finditer(re.escape(fn) + r'\(struct file', text):
+                  ls = text.rfind('\n', 0, m.start()) + 1
+                  le = text.find('\n', m.start())
+                  line = text[ls:le if le != -1 else len(text)]
+                  if 'static ssize_t' in line and not line.rstrip().endswith(';'):
+                      out.append(ls)
+              return out
+
+          targets = ['my_write_access', 'my_write_context', 'sel_write_user',
+                     'sel_write_create', 'sel_write_relabel', 'sel_write_member']
+          node_perm = {'my_write_access': 'SECURITY__COMPUTE_AV',
+                       'my_write_context': 'SECURITY__CHECK_CONTEXT',
+                       'sel_write_user': 'SECURITY__COMPUTE_USER',
+                       'sel_write_create': 'SECURITY__COMPUTE_CREATE',
+                       'sel_write_relabel': 'SECURITY__COMPUTE_RELABEL',
+                       'sel_write_member': 'SECURITY__COMPUTE_MEMBER',
+                       'sel_write_validatetrans': 'SECURITY__VALIDATE_TRANS'}
+          tcon_nodes = {'my_write_access', 'sel_write_create',
+                        'sel_write_relabel', 'sel_write_member'}
+          vt_fn = 'sel_write_validatetrans'
+
+          all_defs = {}
+          for fn in targets:
+              defs = find_def_line(s, fn)
+              if len(defs) != 1:
+                  sys.exit('::error::%s definition-line hits=%d (expected 1 after decl/ref filter) - NOT applied' % (fn, len(defs)))
+              all_defs[fn] = defs[0]
+          first_ls = min(all_defs.values())
+          s = s[:first_ls] + helper + s[first_ls:]
+          for fn in targets:
+              defs = find_def_line(s, fn)
+              if len(defs) != 1:
+                  sys.exit('::error::%s def line lost after helper insertion' % fn)
+              ls = defs[0]
+              brace = s.find('{', ls)
+              if brace == -1:
+                  sys.exit('::error::%s: no function body brace found' % fn)
+              nl = s.find('\n', brace)
+              if nl == -1:
+                  sys.exit('::error::%s: brace line has no newline' % fn)
+              s = s[:nl + 1] + seal_block('\t', fn, fn in tcon_nodes, node_perm[fn]) + s[nl + 1:]
+
+          defs = find_def_line(s, vt_fn)
+          if len(defs) != 1:
+              sys.exit('::error::%s definition-line hits=%d - NOT applied' % (vt_fn, len(defs)))
+          ls = defs[0]
+          brace = s.find('{', ls)
+          if brace == -1:
+              sys.exit('::error::%s: no function body brace found' % vt_fn)
+          nl = s.find('\n', brace)
+          vt_block = (
+              '#ifdef CONFIG_KSU_SUSFS\n'
+              '\t{\n'
+              '\t\t/* slim59.4: stock-permission precheck BEFORE any buffer\n'
+              '\t\t * inspection - unprivileged callers get the stock\n'
+              '\t\t * -EACCES (validate_trans is not granted to app domains),\n'
+              '\t\t * not the sealed answer. */\n'
+              '\t\tssize_t plen;\n'
+              '\t\tplen = avc_has_perm(&selinux_state, current_sid(),\n'
+              '\t\t\t\t    SECINITSID_SECURITY, SECCLASS_SECURITY,\n'
+              '\t\t\t\t    SECURITY__VALIDATE_TRANS, NULL);\n'
+              '\t\tif (plen) {\n'
+              '\t\t\tprintk_ratelimited(KERN_INFO\n'
+              '\t\t\t\t"ksu_oracle: precheck-deny uid=%u comm=%s node=validatetrans\\n",\n'
+              '\t\t\t\tcurrent_uid().val, current->comm);\n'
+              '\t\t\treturn plen;\n'
+              '\t\t}\n'
+              '\t\tif (count > 0) {\n'
+              '\t\t\tchar kbuf[288];\n'
+              '\t\t\tsize_t kn = count < sizeof(kbuf) - 1 ? count : sizeof(kbuf) - 1;\n'
+              '\t\t\tif (!copy_from_user(kbuf, buf, kn)) {\n'
+              '\t\t\t\tkbuf[kn] = \'\\0\';\n'
+              '\t\t\t\tif (slim58_has_ksu_type(kbuf)) {\n'
+              '\t\t\t\t\tprintk_ratelimited(KERN_INFO\n'
+              '\t\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=validatetrans buf=%.96s\\n",\n'
+              '\t\t\t\t\t\tcurrent_uid().val, current->comm, kbuf);\n'
+              '\t\t\t\t\treturn -EINVAL;\n'
+              '\t\t\t\t}\n'
+              '\t\t\t\tif (slim58_has_su_type(kbuf)) {\n'
+              '\t\t\t\t\tprintk_ratelimited(KERN_INFO\n'
+              '\t\t\t\t\t\t"ksu_oracle: vt-su uid=%u comm=%s buf=%.96s\\n",\n'
+              '\t\t\t\t\t\tcurrent_uid().val, current->comm, kbuf);\n'
+              '\t\t\t\t\treturn -EACCES;\n'
+              '\t\t\t\t}\n'
+              '\t\t\t}\n'
+              '\t\t}\n'
+              '\t}\n'
+              '#endif\n'
+          )
+          s = s[:nl + 1] + vt_block + s[nl + 1:]
+
+          anchor = 'security_compute_av_user(state, ssid, tsid, tclass, &avd);'
+          hits = s.count(anchor)
+          if hits != 1:
+              sys.exit('::error::sel_write_access anchor hits=%d - NOT applied' % hits)
+          ai = s.find(anchor)
+          al = s.find('\n', ai)
+          if al == -1:
+              sys.exit('::error::sel_write_access anchor line has no newline')
+          su_block = (
+              '#ifdef CONFIG_KSU_SUSFS\n'
+              '\t/* slim59.2: su-deny RESTORED. slim59.1 bisection verdict: the\n'
+              '\t * slim59 su-deny (avd.allowed=0) is INNOCENT - the log-only\n'
+              '\t * build still reproduced the LSPosed/superuser regression, and\n'
+              '\t * zero ksu_oracle su-query lines appeared during that run.\n'
+              '\t * Queries involving the su type answer stock-shaped DENY: zero\n'
+              '\t * allowed/auditallow AFTER security_compute_av_user, keep native\n'
+              '\t * auditdeny/seqno/flags (stock dontaudit set == live set ->\n'
+              '\t * auditdeny identical; seqno=1 both sides). Log kept for\n'
+              '\t * forensics. */\n'
+              '\tif (slim58_has_su_type(scon) || slim58_has_su_type(tcon)) {\n'
+              '\t\tprintk_ratelimited(KERN_INFO\n'
+              '\t\t\t"ksu_oracle: su-query uid=%u comm=%s scon=%.64s tcon=%.64s\\n",\n'
+              '\t\t\tcurrent_uid().val, current->comm, scon, tcon);\n'
+              '\t\tavd.allowed = 0;\n'
+              '\t\tavd.auditallow = 0;\n'
+              '\t}\n'
+              '#endif\n'
+          )
+          s = s[:al + 1] + su_block + s[al + 1:]
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('selinuxfs.c: slim59.4 seals applied (stock-permission precheck on all 7 nodes BEFORE sealing; L1 tcon seal + L2 caller-domain-gated scon seal; whole-buffer context/user/validatetrans; su-deny; full ksu_oracle logging)')
+          SLIM57SEAL_EOF
+          H=$(grep -c 'slim58_has_ksu_type' "$SF")
+          [ "$H" = "12" ] || { echo "::error::slim58_has_ksu_type references=$H (expected 12: 1 def + 4 tcon seals + 4 scon seals + 2 whole-buffer seals + 1 validatetrans)"; exit 1; }
+          PC=$(grep -c 'slim59.4: stock-permission precheck' "$SF")
+          [ "$PC" = "7" ] || { echo "::error::stock-permission precheck blocks=$PC (expected 7: access/context/user/create/relabel/member/validatetrans)"; exit 1; }
+          PD=$(grep -c 'precheck-deny' "$SF")
+          [ "$PD" = "7" ] || { echo "::error::precheck-deny log lines=$PD (expected 7)"; exit 1; }
+          SU=$(grep -o 'slim58_has_su_type' "$SF" | wc -l)
+          [ "$SU" = "4" ] || { echo "::error::slim58_has_su_type occurrences=$SU (expected 4: 1 def + 2 sel_write_access(scon+tcon, same line) + 1 validatetrans)"; exit 1; }
+          T=$(grep -c 'tbuf\[tn\] = ' "$SF")
+          [ "$T" = "8" ] || { echo "::error::tcon extraction lines=$T (expected 8: 2 per tcon seal x 4 nodes access/create/relabel/member)"; exit 1; }
+          S=$(grep -c 'sbuf\[tn\] = ' "$SF")
+          [ "$S" = "8" ] || { echo "::error::scon extraction lines=$S (expected 8: 2 per scon check x 4 nodes)"; exit 1; }
+          G=$(grep -c 'security_sid_to_context(&selinux_state, csid' "$SF")
+          [ "$G" = "4" ] || { echo "::error::caller-domain gate calls=$G (expected 4)"; exit 1; }
+          P=$(grep -c 'ksu_oracle: scon-pass' "$SF")
+          [ "$P" = "4" ] || { echo "::error::scon-pass log sites=$P (expected 4)"; exit 1; }
+          A=$(grep -c 'avd.allowed = 0' "$SF")
+          [ "$A" = "1" ] || { echo "::error::avd.allowed=0 blocks=$A (expected 1: su-deny)"; exit 1; }
+          B=$(grep -c 'slim58: avc-oracle entry-node seal' "$SF" || true)
+          [ "$B" = "1" ] || { echo "::error::slim57 helper comment blocks=$B (expected 1)"; exit 1; }
+          U=$(grep -c 'current_uid().val >= 10000' "$SF" || true)
+          echo "-- slim59.3: v13 probe all faces clean yet chunqiu still red -> closed the last seal blind spot: scon=live-only + stock-tcon queries PASSED the 59.2 seal and returned a live DECISION (stock: -EINVAL unknown source type) - invisible in dmesg. Fix = layer-2 seal: when the 1st token (scon) carries a live-only type, gate by the CALLER's own SELinux domain (init/servicemanager/ksu/su pass = KSU bootstrap chain, everyone else incl. uid-0 app_zygote detector gets stock -EINVAL). Baseline proof: healthy slim58 already sealed every uid>=10000 caller"
+          echo "-- slim59.3 verdict protocol: boot -> LSPosed + superuser page must stay healthy (scon-pass lines visible for init at boot) -> chunqiu retest -> dmesg | grep ksu_oracle"
+          echo "-- slim59 info: residual uid-gate occurrences in selinuxfs.c (vendor susfs gates, expected non-zero): $U"
+
+      - name: Diagnose attr/current vs attr/exec + ksu_selinux_hide_running (read-only)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== Diagnostico de solo lectura - no modifica nada, no puede romper el build =="
+
+          HK="security/selinux/hooks.c"
+          SF="security/selinux/selinuxfs.c"
+
+          echo
+          echo "########## selinux_setprocattr() completa (hooks.c) ##########"
+          awk '
+            /^(static )?int selinux_setprocattr\(/ { show=1; depth=0 }
+            show {
+              print
+              depth += gsub(/\{/,"{")
+              depth -= gsub(/\}/,"}")
+              if (depth==0 && /\}/ && NR>start) { show=0 }
+            }
+            /^(static )?int selinux_setprocattr\(/ { start=NR }
+          ' "$HK" || echo "(no encontrada con esa firma exacta)"
+
+          echo
+          echo "########## Definicion del enum/valores de 'attr' (current/exec/fscreate/...) ##########"
+          grep -n "LSM_ATTR_\|PROCATTR_CURRENT\|PROCATTR_EXEC\|current.*exec.*fscreate" "$HK" security/selinux/*.h include/linux/lsm_hooks.h include/linux/security.h 2>/dev/null | grep -i "attr" | head -40
+
+          echo
+          echo "########## Todas las ocurrencias de ksu_selinux_hide_running ##########"
+          grep -rn "ksu_selinux_hide_running" . --include='*.c' --include='*.h' 2>/dev/null
+
+          echo
+          echo "########## sel_write_access() completa (selinuxfs.c) - ya sellada por slim58/59.4, solo para contraste ##########"
+          awk '
+            /^(static )?ssize_t sel_write_access\(/ { show=1; depth=0; start=NR }
+            show {
+              print
+              depth += gsub(/\{/,"{")
+              depth -= gsub(/\}/,"}")
+              if (depth==0 && /\}/ && NR>start) { show=0 }
+            }
+          ' "$SF" || echo "(no encontrada con esa firma exacta)"
+
+          echo
+          echo "########## sel_write_context() completa (selinuxfs.c) - /sys/fs/selinux/context, sospechosa de NO estar sellada ##########"
+          awk '
+            /^(static )?ssize_t sel_write_context\(/ { show=1; depth=0; start=NR }
+            show {
+              print
+              depth += gsub(/\{/,"{")
+              depth -= gsub(/\}/,"}")
+              if (depth==0 && /\}/ && NR>start) { show=0 }
+            }
+          ' "$SF" || echo "(no encontrada con esa firma exacta)"
+
+          echo
+          echo "########## grep rapido: que funciones de selinuxfs.c SI mencionan slim54/57/58/59 (para ver cuales quedaron afuera) ##########"
+          grep -n "^static ssize_t sel_write_\|^static ssize_t sel_read_" "$SF"
+          echo "--- marcadores slim5x presentes en el archivo, por linea ---"
+          grep -n "slim5[4-9]\|slim6[0-9]" "$SF" | head -60
+
+          echo
+          echo "########## fin del diagnostico ##########"
+
+      - name: Patch SELinux status.c (stock-shape guard, slim5/6)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim5 status stock 5.4 {sequence=0, policyload=0} =="
+          STATUS_C=security/selinux/ss/status.c
+          test -f "$STATUS_C" || { echo "::error::$STATUS_C not found"; exit 1; }
+          if grep -q 'selinux: policyload seqno=0 ignored' "$STATUS_C"; then
+            echo "-- status.c guard already present, skipping"
+          else
+            python3 - "$STATUS_C" <<'PYEOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p).read()
+          key = 'selinux_status_update_policyload'
+          lock = 'mutex_lock(&state->ss->status_lock);'
+          i = s.index(key)
+          j = s.index(lock, i)
+          end = j + len(lock)
+          s = s[:end] + '\n\t/* slim5: seqno==0 KSU reset_avc_cache(0) stock \n\t * stock sequence */\n\tif (!seqno) {\n\t\tpr_debug("selinux: policyload seqno=0 ignored\\n");\n\t\tmutex_unlock(&state->ss->status_lock);\n\t\treturn;\n\t}\n\tpr_debug("selinux: policyload seqno=%d page=%p", seqno,\n\t\t state->ss->status_page);' + s[end:]
+          open(p, 'w').write(s)
+          print('stock-shape guard patched')
+          PYEOF
+            grep -q 'selinux: policyload seqno=0 ignored' "$STATUS_C" \
+              && grep -q 'seqno=0 ignored' "$STATUS_C" \
+              && grep -q 'status->policyload = 0;' "$STATUS_C" \
+              && grep -q 'status->sequence = 0;' "$STATUS_C" \
+              && ! grep -q 'selinux_last_policyload' "$STATUS_C" \
+              || { echo "::error::status.c stock-shape guard verification failed"; exit 1; }
+            echo "-- status.c stock-shape guard patched & verified"
+          fi
+
+      - name: Cover Shizuku(shell) in SELinux status fake page
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== Shizuku(shell, uid 2000) status =="
+          F=security/selinux/selinuxfs.c
+          test -f "$F" || { echo "::error::$F not found"; exit 1; }
+          grep -q 'current_uid()\.val >= 10000 && ksu_selinux_hide_enabled' "$F" \
+            || { echo "::error::status hook anchor not found (vendor layout changed?)"; exit 1; }
+          sed -i 's/current_uid()\.val >= 10000 && ksu_selinux_hide_enabled/(current_uid().val >= 10000 || current_uid().val == 2000) \&\& ksu_selinux_hide_enabled/' "$F"
+          grep -q 'current_uid().val == 2000) && ksu_selinux_hide_enabled' "$F" \
+            || { echo "::error::shell status spoof patch failed"; exit 1; }
+          ! grep -q 'current_uid()\.val >= 10000 && ksu_selinux_hide_enabled' "$F" \
+            || { echo "::error::old status gate still present"; exit 1; }
+          echo "-- status fake page now covers app uids + shell(2000)"
+
+      - name: Patch SELinux policy fake page (slim20)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim20 policy app/shell policy vendor stock =="
+          F=security/selinux/selinuxfs.c
+          test -f "$F" || { echo "::error::$F not found"; exit 1; }
+          ! grep -q 'ksu_fake_policy_data' "$F" || { echo "-- already patched, skip"; exit 0; }
+
+          python3 - <<'PYEOF'
+          import sys
+          f = 'security/selinux/selinuxfs.c'
+          s = open(f).read()
+          anchor = 'static int sel_open_policy(struct inode *inode, struct file *filp)'
+          assert s.count(anchor) == 1, 'anchor not unique: %d' % s.count(anchor)
+          helpers = r'''/* slim20: policy fake page - serve vendor stock precompiled policy to app/shell.
+          * 4.6.3 "Direct exact rule:" policy KSU/Zygisk
+          * 5.4 sel_open_policy policydb plm->data read/mmap
+          * stock enforcement
+          * fail-open policy */
+          static char *ksu_fake_policy_data;
+          static size_t ksu_fake_policy_len;
+          static DEFINE_MUTEX(ksu_fake_policy_mutex);
+
+          static int ksu_fake_policy_load(void)
+          {
+          	struct file *filp;
+          	char *buf;
+          	size_t len;
+          	loff_t pos = 0;
+
+          	if (ksu_fake_policy_data)
+          		return 0;
+          	filp = filp_open("/vendor/etc/selinux/precompiled_sepolicy",
+          		 O_RDONLY, 0);
+          	if (IS_ERR(filp))
+          		return PTR_ERR(filp);
+          	len = i_size_read(file_inode(filp));
+          	if (len < 1024 || len > (64u << 20)) {
+          		filp_close(filp, NULL);
+          		return -EINVAL;
+          	}
+          	buf = vmalloc(len);
+          	if (!buf) {
+          		filp_close(filp, NULL);
+          		return -ENOMEM;
+          	}
+          	kernel_read(filp, buf, len, &pos);
+          	filp_close(filp, NULL);
+          	if (pos != len) {
+          		vfree(buf);
+          		return -EIO;
+          	}
+          	ksu_fake_policy_data = buf;
+          	ksu_fake_policy_len = len;
+          	pr_debug("selinux: policy view cached (%zu bytes)\n",
+          		len);
+          	return 0;
+          }
+
+          static void ksu_selinux_fake_policy_swap(struct inode *inode,
+          				struct policy_load_memory *plm)
+          {
+          	char *buf;
+          	size_t len;
+          	u32 uid = current_uid().val;
+
+          	if (!ksu_selinux_hide_enabled)
+          		return;
+          	if (uid < 10000 && uid != 2000)
+          		return;
+          	mutex_lock(&ksu_fake_policy_mutex);
+          	if (!ksu_fake_policy_data)
+          		ksu_fake_policy_load();
+          	if (ksu_fake_policy_data) {
+          		len = ksu_fake_policy_len;
+          		buf = vmalloc(len);
+          		if (buf) {
+          			memcpy(buf, ksu_fake_policy_data, len);
+          			vfree(plm->data);
+          			plm->data = buf;
+          			plm->len = len;
+          			inode_lock(inode);
+          			i_size_write(inode, len);
+          			inode_unlock(inode);
+          		}
+          	}
+          	mutex_unlock(&ksu_fake_policy_mutex);
+          }
+
+          '''
+          s = s.replace(anchor, helpers + anchor)
+          open(f, 'w').write(s)
+          print('helpers inserted before sel_open_policy')
+
+          PYEOF
+
+          python3 - <<'PYEOF'
+          f = 'security/selinux/selinuxfs.c'
+          s = open(f).read()
+          old = "\trc = security_read_policy(state, &plm->data, &plm->len);\n\tif (rc)\n\t\tgoto err;\n"
+          assert s.count(old) == 1, 'call anchor not unique: %d' % s.count(old)
+          new = old + "\tksu_selinux_fake_policy_swap(inode, plm);\n"
+          s = s.replace(old, new)
+          open(f, 'w').write(s)
+          print('swap call inserted')
+
+          PYEOF
+
+          grep -q 'static void ksu_selinux_fake_policy_swap' "$F" \
+            && grep -q 'precompiled_sepolicy' "$F" \
+            && grep -q 'ksu_selinux_fake_policy_swap(inode, plm);' "$F" \
+            || { echo "::error::policy fake page patch failed"; exit 1; }
+          echo "-- policy fake page ready: app/shell policy reads serve stock precompiled_sepolicy"
+
+      - name: Shield TracerPid from root tracers (slim21/slim22)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim21 TracerPid root (uid 0) app =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'fs/proc/array.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim21: TracerPid shield' in s:
+              print('TracerPid shield already present - skipping')
+              sys.exit(0)
+          old = "\ttracer = ptrace_parent(p);\n\tif (tracer)\n\t\ttpid = task_pid_nr_ns(tracer, ns);\n"
+          new = ("\ttracer = ptrace_parent(p);\n"
+                 "\tif (tracer) {\n"
+                 "\t\ttpid = task_pid_nr_ns(tracer, ns);\n"
+                 "\t\t/* slim21: TracerPid shield - a uid-0 tracer (root debugger such as\n"
+                 "\t\t * strace running under su) is invisible to unprivileged readers.\n"
+                 "\t\t * Same-uid ptrace (fork+parent tracer, crash_dump) is untouched. */\n"
+                 "\t\tif (__kuid_val(task_uid(tracer)) == 0)\n"
+                 "\t\t\ttpid = 0;\n"
+                 "\t}\n")
+          if s.count(old) != 1:
+              sys.exit('::error::anchor not found or ambiguous in fs/proc/array.c (%d hits)' % s.count(old))
+          s = s.replace(old, new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('TracerPid shield inserted')
+          PYEOF
+          grep -q '__kuid_val(task_uid(tracer)) == 0' fs/proc/array.c \
+            || { echo "::error::TracerPid shield not applied"; exit 1; }
+          grep -n -A12 'slim21: TracerPid shield' fs/proc/array.c
+
+      - name: Allow uid-0 tracer through ptrace access checks (slim26)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim26 uid 0 tracer root slim21 TracerPid =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'kernel/ptrace.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim26: uid-0 tracer bypass' in s:
+              print('uid-0 tracer bypass already present - skipping')
+              sys.exit(0)
+          old1 = "\ttcred = __task_cred(task);\n\tif (uid_eq(caller_uid, tcred->euid) &&\n"
+          new1 = ("\ttcred = __task_cred(task);\n"
+                  "\t/* slim26: uid-0 tracer bypass - MT/su shells on this device run\n"
+                  "\t * with CapEff=0, so the ptrace_has_cap() route below can never be\n"
+                  "\t * taken. Bypass for uid 0 only; paired with the slim21 TracerPid\n"
+                  "\t * shield so the traced app cannot see the debugger. */\n"
+                  "\tif (__kuid_val(cred->uid) == 0)\n"
+                  "\t\tgoto ok;\n"
+                  "\tif (uid_eq(caller_uid, tcred->euid) &&\n")
+          n1 = s.count(old1)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (cred-match block) not found or ambiguous in kernel/ptrace.c (%d hits)' % n1)
+          s = s.replace(old1, new1, 1)
+          old2 = "\tif (mm &&\n\t    ((get_dumpable(mm) != SUID_DUMP_USER) &&\n\t     !ptrace_has_cap(mm->user_ns, mode)))\n\t    return -EPERM;\n"
+          new2 = ("\tif (mm &&\n"
+                  "\t    ((get_dumpable(mm) != SUID_DUMP_USER) &&\n"
+                  "\t     !ptrace_has_cap(mm->user_ns, mode) &&\n"
+                  "\t     __kuid_val(cred->uid) != 0))\n"
+                  "\t    return -EPERM;\n")
+          n2 = s.count(old2)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (dumpable block) not found or ambiguous in kernel/ptrace.c (%d hits)' % n2)
+          s = s.replace(old2, new2, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('uid-0 tracer bypass inserted (cred-match + dumpable)')
+          PYEOF
+          grep -q '__kuid_val(cred->uid) == 0' kernel/ptrace.c \
+            || { echo "::error::uid-0 tracer bypass (anchor1) not applied"; exit 1; }
+          grep -q '__kuid_val(cred->uid) != 0' kernel/ptrace.c \
+            || { echo "::error::uid-0 tracer bypass (dumpable) not applied"; exit 1; }
+          grep -n -A6 'slim26: uid-0 tracer bypass' kernel/ptrace.c
+
+      - name: Patch kill presence camouflage with runtime toggle (slim28)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim29 kill(pid,0) 1 =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'kernel/signal.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim27_unprivileged_probe_hidden' in s:
+              print('kill probe camouflage already present - skipping')
+              sys.exit(0)
+          helper = (
+              "/* slim28: unprivileged-probe view camouflage with a runtime toggle.\n"
+              " * Unprivileged callers (uid>=10000 or shell) probe process existence\n"
+              " * with kill(pid, 0): -ESRCH means absent, -EPERM means present-but-root.\n"
+              " * slim25 hides daemon pids from /proc, so a pid answering kill() with\n"
+              " * -EPERM while absent from /proc readdir is direct evidence that\n"
+              " * something is hidden (Futile hide). Answer -ESRCH for the same reader\n"
+              " * classes and the same comm list so kill() agrees with the /proc view.\n"
+              " * Runtime toggle /proc/sys/kernel/proc_view_mask:\n"
+              " * bit0 = kill camouflage (this file), bit1 = ptrace camouflage;\n"
+              " * 0 = off, 1 = kill only (DEFAULT: no-freeze, kernelsu gone), 2 = ptrace only, 3 = both. */\n"
+              "int slim28_probe_camouflage_mode = 1;\n"
+              "\n"
+              "static bool slim27_unprivileged_probe_hidden(const struct task_struct *task)\n"
+              "{\n"
+              "\tstatic const char * const hidden[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tint i;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 1))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tfor (i = 0; i < ARRAY_SIZE(hidden); i++) {\n"
+              "\t\tif (!strcmp(task->comm, hidden[i]) ||\n"
+              "\t\t    !strcmp(task->group_leader->comm, hidden[i]))\n"
+              "\t\t\treturn true;\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          fn_anchor = "static int check_kill_permission(int sig, struct kernel_siginfo *info,\n"
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (check_kill_permission signature) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+          logic_anchor = (
+              "\tif (!valid_signal(sig))\n"
+              "\t\treturn -EINVAL;\n"
+              "\n"
+              "\tif (!si_fromuser(info))\n"
+              "\t\treturn 0;\n")
+          n2 = s.count(logic_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (valid_signal+si_fromuser block) hits=%d - NOT applied' % n2)
+          logic_new = (
+              "\tif (!valid_signal(sig))\n"
+              "\t\treturn -EINVAL;\n"
+              "\n"
+              "\t/* slim27/slim28: kill() existence probing must agree with the /proc\n"
+              "\t * view hidden by slim25; answer -ESRCH for hidden daemons. Gated by\n"
+              "\t * /proc/sys/kernel/proc_view_mask bit0 for live ablation. */\n"
+              "\tif (slim27_unprivileged_probe_hidden(t))\n"
+              "\t\treturn -ESRCH;\n"
+              "\n"
+              "\tif (!si_fromuser(info))\n"
+              "\t\treturn 0;\n")
+          s = s.replace(logic_anchor, logic_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('kill probe camouflage inserted (with bit0 toggle)')
+          PYEOF
+          grep -q 'slim27_unprivileged_probe_hidden' kernel/signal.c \
+            || { echo "::error::kill probe camouflage not applied"; exit 1; }
+          grep -n -A3 'slim27_unprivileged_probe_hidden(t)' kernel/signal.c
+
+
+      - name: Patch ptrace probe camouflage with runtime toggle (slim28)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim28 ptrace(SEIZE/ATTACH) + bit1 =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'kernel/ptrace.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim27_unprivileged_probe_hidden' in s:
+              print('ptrace probe camouflage already present - skipping')
+              sys.exit(0)
+          helper = (
+              "/* slim28: unprivileged-probe view camouflage for ptrace(). Same\n"
+              " * semantics as the slim28 kill() camouflage in kernel/signal.c:\n"
+              " * unprivileged callers probing hidden daemons with ptrace() must get\n"
+              " * -ESRCH (absent) instead of -EPERM (present-but-root), matching the\n"
+              " * slim25 /proc view. Gated by bit1 of the runtime toggle\n"
+              " * /proc/sys/kernel/proc_view_mask (variable defined in\n"
+              " * kernel/signal.c). */\n"
+              "extern int slim28_probe_camouflage_mode;\n"
+              "\n"
+              "static bool slim27_unprivileged_probe_hidden(const struct task_struct *task)\n"
+              "{\n"
+              "\tstatic const char * const hidden[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tint i;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 2))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tfor (i = 0; i < ARRAY_SIZE(hidden); i++) {\n"
+              "\t\tif (!strcmp(task->comm, hidden[i]) ||\n"
+              "\t\t    !strcmp(task->group_leader->comm, hidden[i]))\n"
+              "\t\t\treturn true;\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          fn_anchor = "static int ptrace_attach(struct task_struct *task, long request,\n"
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (ptrace_attach signature) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+          logic_anchor = "\taudit_ptrace(task);\n\n\tretval = -EPERM;\n"
+          n2 = s.count(logic_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (audit_ptrace block) hits=%d - NOT applied' % n2)
+          logic_new = (
+              "\taudit_ptrace(task);\n"
+              "\n"
+              "\t/* slim27/slim28: ptrace() probing must agree with the /proc view\n"
+              "\t * hidden by slim25; answer -ESRCH for hidden daemons. Gated by\n"
+              "\t * /proc/sys/kernel/proc_view_mask bit1 for live ablation. */\n"
+              "\tif (slim27_unprivileged_probe_hidden(task)) {\n"
+              "\t\tretval = -ESRCH;\n"
+              "\t\tgoto out;\n"
+              "\t}\n"
+              "\n"
+              "\tretval = -EPERM;\n")
+          s = s.replace(logic_anchor, logic_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('ptrace probe camouflage inserted (with bit1 toggle)')
+          PYEOF
+          grep -q 'slim27_unprivileged_probe_hidden' kernel/ptrace.c \
+            || { echo "::error::ptrace probe camouflage not applied"; exit 1; }
+          grep -n -A4 'slim27_unprivileged_probe_hidden(task)' kernel/ptrace.c
+
+
+      - name: Register runtime ablation sysctl for probe camouflage (slim28)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim28 /proc/sys/kernel/proc_view_mask =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'kernel/sysctl.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim28_probe_camouflage' in s:
+              print('sysctl toggle already present - skipping')
+              sys.exit(0)
+          extern_anchor = 'static struct ctl_table kern_table[] = {\n'
+          n1 = s.count(extern_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (kern_table definition) hits=%d - NOT applied' % n1)
+          s = s.replace(extern_anchor,
+              'extern int slim28_probe_camouflage_mode; /* slim28: defined in kernel/signal.c */\n'
+              '\n'
+              + extern_anchor, 1)
+          entry_anchor = (
+              '\t{\n'
+              '\t\t.procname\t= "modprobe
