@@ -5003,8 +5003,8 @@ jobs:
             )
           done
 
-          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip" ./*
-          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip"
+          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
+          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip"
           UB=$(unzip -l "$AKZIP" | grep -c 'META-INF/com/google/android/update-binary' || true)
           IMGZ=$(unzip -l "$AKZIP" | grep -cE '[ /]Image\.gz' || true)
           GITN=$(unzip -l "$AKZIP" | grep -c '\.git/' || true)
@@ -5016,8 +5016,8 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: star-SukiSU-Nova-slim594
-          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip
+          name: Star-SukiSU-Nova-Tech
+          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
 
       - name: Compilation report (always runs, success or failure)
         id: report
@@ -5036,7 +5036,7 @@ jobs:
             *)         RES="FALLO" ;;
           esac
           {
-            echo "===== SukiSU Nova slim59.4 (star) - informe de compilacion ====="
+            echo "===== SukiSU Nova Tech (star) - informe de compilacion ====="
             echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
             echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
@@ -5071,7 +5071,7 @@ jobs:
             fi
           } > "$R" 2>&1
           {
-            echo "### $RES - SukiSU Nova slim59.4 (star)"
+            echo "### $RES - SukiSU Nova Tech (star)"
             echo
             echo '```'
             head -n 80 "$R"
@@ -5082,7 +5082,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: star-SukiSU-Nova-slim594-build-log
+          name: Star-SukiSU-Nova-Tech-build-log
           path: |
             kernel/build.log
             kernel/build-report.txt
@@ -5133,7 +5133,7 @@ jobs:
           - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
           RELEASE_EOF
 
-          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip 2>/dev/null | head -1 || true)
+          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
           test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
           echo "-- releasing $TAG  ($ZIP)"
 
@@ -5141,7 +5141,7 @@ jobs:
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
             gh release create "$TAG" \
-              --title "SukiSU Nova slim594 (tcon-targeted oracle seal + su-deny restored + entry-node avc-oracle seal + reboot-oracle seal + adb-path existence ENOENT + stat/getdents ino normalization + sysctl stealth + statx symmetry + banner unification)" \
+              --title "SukiSU Nova Tech (tcon-targeted oracle seal + su-deny restored + entry-node avc-oracle seal + reboot-oracle seal + adb-path existence ENOENT + stat/getdents ino normalization + sysctl stealth + statx symmetry + banner unification)" \
               --notes-file /tmp/release-notes.md
           fi
           gh release upload "$TAG" "$ZIP" --clobber
