@@ -1,4 +1,4 @@
-name: "Build Kernel with SukiSU Nova (TechMater🤖️)"
+name: "Build Kernel with SukiSU Nova (TechMaster👾️📱️)"
 
 on:
   workflow_dispatch:
@@ -105,6 +105,27 @@ on:
         options:
           - "true"
           - "false"
+      nomount_enable:
+        description: "Integrar NoMount (maxsteeel/nomount, mount-hiding complementario a SUSFS)"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+      nomount_ref:
+        description: "Tag, rama o commit de NoMount (vacio = rama por defecto del propio setup.sh)"
+        required: false
+        default: ""
+        type: string
+      nomount_required:
+        description: "Fallar el build si NoMount no se integra limpio (si no, se compila sin el)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "true"
+          - "false"
 
 env:
   KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
@@ -117,6 +138,10 @@ env:
   KERNEL_DIR: ${{ github.workspace }}/kernel
   SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
   SUKISU_BRANCH: builtin
+  NOMOUNT_SETUP_URL: "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
+  NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
+  NOMOUNT_REF: ${{ inputs.nomount_ref }}
+  NOMOUNT_REQUIRED: ${{ inputs.nomount_required }}
   SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
 
 concurrency:
@@ -229,18 +254,38 @@ jobs:
         id: clang-cache
         with:
           path: ${{ env.CLANG_DIR }}
-          key: clang-17.0.6-x86_64-ubuntu22.04
+          key: clang-zycromerz-16.0.6-20260807-x86_64
 
-      - name: Download Clang 17.0.6
+      - name: Download Clang 16.0.6 (ZyCromerZ)
         if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           mkdir -p "${{ env.CLANG_DIR }}"
-          curl -fL --retry 3 -o /tmp/clang.tar.xz \
-            https://github.com/llvm/llvm-project/releases/download/llvmorg-17.0.6/clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04.tar.xz
-          tar -xf /tmp/clang.tar.xz -C "${{ env.CLANG_DIR }}" --strip-components=1
+          curl -fL --retry 3 -o /tmp/clang.tar.gz \
+            https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+          # Paquete estilo AOSP (prebuilt clang-rXXX): el .tar.gz ya trae bin/,
+          # lib/, etc. en la raiz, a diferencia del .tar.xz de llvm.org que
+          # viene envuelto en un unico directorio - por eso aqui NO va
+          # --strip-components=1 (lo dejaria sin binarios en bin/).
+          tar -xf /tmp/clang.tar.gz -C "${{ env.CLANG_DIR }}"
+          if [ ! -x "${{ env.CLANG_DIR }}/bin/clang" ]; then
+            TOPDIR=$(find "${{ env.CLANG_DIR }}" -maxdepth 1 -mindepth 1 -type d | head -n1)
+            if [ -n "$TOPDIR" ] && [ -x "$TOPDIR/bin/clang" ]; then
+              echo "-- el tar.gz SI vino envuelto en un directorio ($TOPDIR) - reacomodando"
+              shopt -s dotglob
+              mv "$TOPDIR"/* "${{ env.CLANG_DIR }}/"
+              rmdir "$TOPDIR"
+            fi
+          fi
 
       - name: Verify Clang
-        run: ${{ env.CLANG_DIR }}/bin/clang --version
+        run: |
+          set -euo pipefail
+          test -x "${{ env.CLANG_DIR }}/bin/clang" || { echo "::error::clang no encontrado tras extraer el toolchain"; exit 1; }
+          "${{ env.CLANG_DIR }}/bin/clang" --version
+          for t in ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip; do
+            test -x "${{ env.CLANG_DIR }}/bin/$t" || echo "::warning::$t no esta en el toolchain (LLVM=1 lo necesita)"
+          done
 
       - name: Integrate SukiSU-Ultra (full SUSFS)
         working-directory: kernel
@@ -3924,143 +3969,64 @@ jobs:
           CEOF
           gcc -O2 -o /tmp/slim38_sanitize_test /tmp/slim38_sanitize_test.c && /tmp/slim38_sanitize_test
           grep -n 'slim38_sanitize' scripts/kallsyms.c
-      - name: Integrate NoMount (kernel-side)
+      - name: Integrate NoMount (setup.sh de maxsteeel)
+        id: nomount
+        if: inputs.nomount_enable == 'true'
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          echo "== Integrando NoMount (maxsteeel/nomount) =="
+          git diff --binary --ignore-submodules=all > "$RUNNER_TEMP/pre-nomount.patch"
+          git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/pre-nomount.untracked"
+          curl -fsSL --retry 3 "${{ env.NOMOUNT_SETUP_URL }}" -o /tmp/nomount-setup.sh
+          if [ -n "${{ env.NOMOUNT_REF }}" ]; then
+            sh /tmp/nomount-setup.sh "${{ env.NOMOUNT_REF }}"
+          else
+            sh /tmp/nomount-setup.sh
+          fi
+          echo "--- Comprobacion ---"
+          test -d NoMount/kernel/src || { echo "::error::No existe NoMount/kernel/src"; exit 1; }
+          test -f fs/nomount/Kconfig || { echo "::error::fs/nomount/Kconfig no existe (enlace roto)"; exit 1; }
+          grep -q 'nomount' fs/Makefile || { echo "::error::fs/Makefile sin la linea de NoMount"; exit 1; }
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "::error::fs/Kconfig sin el source de NoMount"; exit 1; }
+          echo "NoMount: $(git -C NoMount describe --tags --always 2>/dev/null) | enlace: $(readlink fs/nomount)"
+          echo "--- Simbolos de Kconfig de NoMount ---"
+          grep -hE '^(config|menuconfig)[[:space:]]|^[[:space:]]+depends on' fs/nomount/Kconfig | head -n 20
+
+      - name: Verify NoMount (revert if left incomplete)
+        id: nomount_check
+        if: inputs.nomount_enable == 'true'
         working-directory: kernel
         env:
-          NOMOUNT_PIN: v2.3.1
+          NM_OUTCOME: ${{ steps.nomount.outcome }}
         run: |
-          set -euo pipefail
-
-          echo "== NoMount: integrando ${NOMOUNT_PIN} en el arbol del kernel =="
-          cat > /tmp/nomount_setup.sh <<'NOMOUNT_SETUP_EOF'
-          #!/bin/sh
-          set -eu
-
-          GKI_ROOT=$(pwd)
-          REPO_URL="https://github.com/maxsteeel/nomount"
-          REPO_DIR="$GKI_ROOT/NoMount"
-
-          display_usage() {
-              echo "Usage: $0 [--cleanup | <commit-or-tag>]"
-              echo "  --cleanup:             Cleans up previous modifications made by the script (doesn't revert in-kernel patches)."
-              echo "  <commit-or-tag>:       Sets up or updates NoMount to specified tag or commit."
-              echo "  -h, --help:            Displays this usage information."
-              echo "  (no args):             Sets up or updates NoMount environment to the latest tagged version."
-          }
-
-          initialize_variables() {
-              if [ -d "$GKI_ROOT/fs" ]; then
-                   FS_DIR="$GKI_ROOT/fs"
-              elif [ -d "$GKI_ROOT/common/fs" ]; then
-                   FS_DIR="$GKI_ROOT/common/fs"
-              else
-                   echo '[ERROR] "fs/" directory not found. Are you at the root of the kernel tree?'
-                   exit 127
-              fi
-
-              FS_MAKEFILE="$FS_DIR/Makefile"
-              FS_KCONFIG="$FS_DIR/Kconfig"
-          }
-
-          perform_cleanup() {
-              echo "[+] Cleaning up NoMount..."
-
-              if [ -L "$FS_DIR/nomount" ]; then
-                  rm "$FS_DIR/nomount"
-                  echo "[-] Symlink removed."
-              fi
-
-              if grep -q "nomount" "$FS_MAKEFILE"; then
-                  sed -i '/nomount/d' "$FS_MAKEFILE"
-                  echo "[-] Makefile reverted."
-              fi
-
-              if grep -q "fs/nomount/Kconfig" "$FS_KCONFIG"; then
-                  sed -i '/fs\/nomount\/Kconfig/d' "$FS_KCONFIG"
-                  echo "[-] Kconfig reverted."
-              fi
-
-              if [ -d "$REPO_DIR" ]; then
-                  rm -rf "$REPO_DIR"
-                  echo "[-] NoMount directory deleted."
-              fi
-
-              echo "[+] Cleanup complete."
-          }
-
-          setup_nomount() {
-              echo "[+] Setting up NoMount..."
-
-              if [ ! -d "$REPO_DIR" ]; then
-                  git clone "$REPO_URL" "$REPO_DIR"
-                  echo "[+] Repository cloned."
-              fi
-
-              cd "$REPO_DIR"
-
-              git reset --hard HEAD --quiet
-              if [ -z "${1-}" ]; then
-                  git checkout dev --quiet 2>/dev/null || git checkout master --quiet 2>/dev/null
-                  git pull --quiet
-                  echo "[-] Checked out and updated default branch."
-              else
-                  git fetch --all --tags --quiet
-                  git checkout "$1" --quiet
-                  echo "[-] Checked out specific target: $1"
-              fi
-
-              cd "$FS_DIR"
-              ln -sfn "$(realpath --relative-to="$FS_DIR" "$REPO_DIR/kernel/src")" "nomount"
-              echo "[+] Symlink created (fs/nomount -> kernel/src)."
-
-              if ! grep -q "nomount" "$FS_MAKEFILE"; then
-                  printf "\nobj-\$(CONFIG_NOMOUNT) += nomount/\n" >> "$FS_MAKEFILE"
-                  echo "[+] Modified fs/Makefile."
-              fi
-
-              if grep -q 'source "fs/nomount/Kconfig"' "$FS_KCONFIG"; then
-                  echo "[-] Kconfig already modified."
-              else
-                  awk '
-                      /^endmenu/ { last_match = NR }
-                      { lines[NR] = $0 }
-                      END {
-                          for (i = 1; i <= NR; i++) {
-                              if (i == last_match) print "source \"fs/nomount/Kconfig\""
-                              print lines[i]
-                          }
-                      }
-                  ' "$FS_KCONFIG" > "$FS_KCONFIG.tmp" && mv "$FS_KCONFIG.tmp" "$FS_KCONFIG"
-                  echo "[+] Modified fs/Kconfig."
-              fi
-
-              echo '[+] NoMount Setup Done!'
-          }
-
-          if [ "$#" -eq 0 ]; then
-              initialize_variables
-              setup_nomount
-          elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-              display_usage
-          elif [ "$1" = "--cleanup" ]; then
-              initialize_variables
-              perform_cleanup
+          echo "Resultado de la integracion NoMount: $NM_OUTCOME"
+          echo "--- Cambios en el arbol ---"
+          git status --short | head -n 40
+          rej=$(find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print | head -n 50)
+          bad=0
+          [ "$NM_OUTCOME" = "success" ] || bad=1
+          if [ -n "$rej" ]; then bad=1; echo "--- Rechazos de parche (.rej/.orig) ---"; echo "$rej"; fi
+          if [ "$bad" = "1" ]; then
+            echo "::warning::NoMount no quedo integrado (resultado: $NM_OUTCOME)"
+            if [ "${{ env.NOMOUNT_REQUIRED }}" = "true" ]; then
+              echo "::error::NoMount es obligatorio (nomount_required=true)"
+              exit 1
+            fi
+            echo "Se revierte solo lo que hizo NoMount para compilar sin el (los parches anteriores no se tocan)"
+            git reset -q --hard HEAD
+            if [ -s "$RUNNER_TEMP/pre-nomount.patch" ]; then
+              git apply --whitespace=nowarn "$RUNNER_TEMP/pre-nomount.patch" \
+                || echo "::warning::no se pudo reaplicar el estado previo a NoMount"
+            fi
+            git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/post-nomount.untracked"
+            LC_ALL=C comm -13 "$RUNNER_TEMP/pre-nomount.untracked" "$RUNNER_TEMP/post-nomount.untracked" \
+              | while IFS= read -r f; do rm -rf -- "$f"; done
+            echo "NOMOUNT_APPLIED=false" >> "$GITHUB_ENV"
           else
-              initialize_variables
-              setup_nomount "$@"
+            echo "NoMount integrado correctamente"
+            echo "NOMOUNT_APPLIED=true" >> "$GITHUB_ENV"
           fi
-          NOMOUNT_SETUP_EOF
-          chmod +x /tmp/nomount_setup.sh
-          /tmp/nomount_setup.sh "$NOMOUNT_PIN"
-
-          test -L fs/nomount || { echo "::error::fs/nomount symlink missing after setup"; exit 1; }
-          test -f fs/nomount/Kconfig || { echo "::error::fs/nomount/Kconfig missing (broken symlink target?)"; exit 1; }
-          grep -q 'CONFIG_NOMOUNT' fs/Makefile \
-            || { echo "::error::fs/Makefile missing NOMOUNT obj line"; exit 1; }
-          grep -q 'source "fs/nomount/Kconfig"' fs/Kconfig \
-            || { echo "::error::fs/Kconfig missing nomount source line"; exit 1; }
-          echo "NoMount: $(git -C NoMount log -1 --format='%h %s') (pinned ${NOMOUNT_PIN})"
-          echo "-- NoMount wired: fs/nomount -> NoMount/kernel/src, CONFIG_NOMOUNT ready to enable"
 
       - name: Configure Kernel (full SUSFS features)
         working-directory: kernel
@@ -4112,7 +4078,6 @@ jobs:
             --enable  PSTORE \
             --enable  PSTORE_RAM \
             --enable  PSTORE_CONSOLE \
-            --enable  NOMOUNT \
             --disable KSU_SUSFS_PRIORITY_UID_FILTER \
             --disable KPM \
             --disable KSU_DEBUG \
@@ -4133,6 +4098,15 @@ jobs:
           if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then
             scripts/config --file out/.config --enable SECURITY_DMESG_RESTRICT \
               || { echo "::error::cannot enable SECURITY_DMESG_RESTRICT (symbol missing in this tree?)"; exit 1; }
+          fi
+
+          if [ "${NOMOUNT_APPLIED:-false}" = "true" ]; then
+            if grep -RqE '^config[[:space:]]+NOMOUNT$' --include='Kconfig*' fs drivers kernel init security 2>/dev/null; then
+              scripts/config --file out/.config --enable NOMOUNT
+              echo "-- NoMount: simbolo CONFIG_NOMOUNT activado"
+            else
+              echo "::warning::NOMOUNT_APPLIED=true pero no se encontro el simbolo Kconfig NOMOUNT"
+            fi
           fi
 
           make O=out ARCH=arm64 olddefconfig
@@ -4179,6 +4153,9 @@ jobs:
             || { echo "::error::CONFIG_KPROBES not enabled - avc_spoof would silently fail"; exit 1; }
           grep -q '^CONFIG_KPM=y' out/.config \
             && { echo "::error::CONFIG_KPM should stay off"; exit 1; } || true
+
+          echo "--- NoMount ---"
+          grep -iE 'nomount' out/.config || echo "(sin simbolos NOMOUNT en .config; aplicado=${NOMOUNT_APPLIED:-no})"
 
       - name: Fix undefined fake_state in SELinux hooks and selinuxfs
         working-directory: kernel
@@ -4914,7 +4891,7 @@ jobs:
           # no trae config (o el grep del recovery no soporta -b), cae a busqueda de cadenas.
           ak_scan_kernel() {
             _img="$1"; _mode="${2:-auto}";
-            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_RELEASE=""; AK_SUSFS_N=0;
+            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0;
             [ -f "$_img" ] || return 1;
             _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
             _raw="$_img";
@@ -4932,6 +4909,7 @@ jobs:
                   AK_METHOD=config;
                   if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
                   if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
+                  if grep -q '^CONFIG_NOMOUNT=[ym]' "$_tmp/config"; then AK_NOMOUNT=1; fi;
                   AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
                 fi;
               fi;
@@ -4940,6 +4918,7 @@ jobs:
               AK_METHOD=cadenas;
               if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
               if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
+              if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
             fi;
             rm -rf "$_tmp" 2>/dev/null;
             return 0;
@@ -4977,6 +4956,12 @@ jobs:
             else
               ui_print "- [-] SUSFS no detectado";
             fi;
+            if [ "$AK_NOMOUNT" = 1 ]; then
+              _m=""; [ "$_verified" = 1 ] && _m=$(ak_info nomount_version);
+              ui_print "- [+] NoMount detectado${_m:+ ($_m)}";
+            else
+              ui_print "- [-] NoMount no detectado";
+            fi;
             if [ -n "$_want" ] && [ "$_verified" = 0 ]; then
               ui_print "- [!] kernel-info.txt no corresponde a esta imagen: se omite el nombre de KSU";
             fi;
@@ -4997,6 +4982,9 @@ jobs:
           {
             echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
             [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
+            if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${{ env.KERNEL_DIR }}/NoMount" ]; then
+              echo "nomount_version=$(git -C "${{ env.KERNEL_DIR }}/NoMount" describe --tags --always 2>/dev/null)"
+            fi
           } > kernel-info.txt
           echo "-- kernel-info.txt --"; cat kernel-info.txt
 
@@ -5007,13 +4995,16 @@ jobs:
               set +e +o pipefail
               . <(sed -n '/^          ak_scan_kernel() {/,/^          }$/p' anykernel.sh | sed 's/^          //')
               ak_scan_kernel ./Image.gz "$m"
-              echo "metodo $m -> usado=$AK_METHOD ksu=$AK_KSU susfs=$AK_SUSFS release=$AK_RELEASE"
+              echo "metodo $m -> usado=$AK_METHOD ksu=$AK_KSU susfs=$AK_SUSFS nomount=$AK_NOMOUNT release=$AK_RELEASE"
               [ "$AK_KSU" = 1 ] || echo "::warning::deteccion de KSU por '$m' dio 0 en un build KSU-Susfs; revisar marcadores de ak_scan_kernel"
+              if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ "$AK_NOMOUNT" != 1 ]; then
+                echo "::warning::NOMOUNT_APPLIED=true pero ak_scan_kernel (metodo $m) no detecto nomount en la Image"
+              fi
             )
           done
 
-          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
-          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip"
+          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip" ./*
+          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip"
           UB=$(unzip -l "$AKZIP" | grep -c 'META-INF/com/google/android/update-binary' || true)
           IMGZ=$(unzip -l "$AKZIP" | grep -cE '[ /]Image\.gz' || true)
           GITN=$(unzip -l "$AKZIP" | grep -c '\.git/' || true)
@@ -5025,8 +5016,8 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: Star-SukiSU-Nova-Tech
-          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
+          name: star-SukiSU-Nova-slim594
+          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip
 
       - name: Compilation report (always runs, success or failure)
         id: report
@@ -5045,7 +5036,7 @@ jobs:
             *)         RES="FALLO" ;;
           esac
           {
-            echo "===== SukiSU Nova Tech (star) - informe de compilacion ====="
+            echo "===== SukiSU Nova slim59.4 (star) - informe de compilacion ====="
             echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
             echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
@@ -5080,7 +5071,7 @@ jobs:
             fi
           } > "$R" 2>&1
           {
-            echo "### $RES - SukiSU Nova Tech (star)"
+            echo "### $RES - SukiSU Nova slim59.4 (star)"
             echo
             echo '```'
             head -n 80 "$R"
@@ -5091,7 +5082,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: Star-SukiSU-Nova-Tech-slim594-build-log
+          name: star-SukiSU-Nova-slim594-build-log
           path: |
             kernel/build.log
             kernel/build-report.txt
@@ -5142,7 +5133,7 @@ jobs:
           - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
           RELEASE_EOF
 
-          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
+          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip 2>/dev/null | head -1 || true)
           test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
           echo "-- releasing $TAG  ($ZIP)"
 
