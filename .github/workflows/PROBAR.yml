@@ -1666,6 +1666,42 @@ jobs:
           grep -rn "security_context_to_sid(\|security_context_str_to_sid(\|security_compute_av_user(\|security_context_to_sid_force(" security/selinux/ --include='*.c' | grep -v "^security/selinux/ss/services.c:" || echo "(sin coincidencias)"
 
           echo
+          echo "########## my_write_access() completa (selinuxfs.c) - la REAL, usada en vez de sel_write_access cuando CONFIG_KSU_SUSFS ##########"
+          awk '
+            /^(static )?ssize_t my_write_access\(/ { show=1; depth=0; start=NR }
+            show {
+              print
+              depth += gsub(/\{/,"{")
+              depth -= gsub(/\}/,"}")
+              if (depth==0 && /\}/ && NR>start) { show=0 }
+            }
+          ' "$SF" || echo "(no encontrada con esa firma exacta)"
+
+          echo
+          echo "########## my_write_context() completa (selinuxfs.c) - la REAL, usada en vez de sel_write_context cuando CONFIG_KSU_SUSFS ##########"
+          awk '
+            /^(static )?ssize_t my_write_context\(/ { show=1; depth=0; start=NR }
+            show {
+              print
+              depth += gsub(/\{/,"{")
+              depth -= gsub(/\}/,"}")
+              if (depth==0 && /\}/ && NR>start) { show=0 }
+            }
+          ' "$SF" || echo "(no encontrada con esa firma exacta)"
+
+          echo
+          echo "########## busqueda de my_setprocattr en todo el arbol ##########"
+          grep -rn "my_setprocattr" . --include='*.c' --include='*.h' 2>/dev/null || echo "(sin coincidencias)"
+
+          echo
+          echo "########## hooks.c lineas 6560-6670 (contexto alrededor de la 2da funcion con ksu_selinux_hide_running) ##########"
+          sed -n '6560,6670p' "$HK"
+
+          echo
+          echo "########## security/selinux/ss/services.c lineas 3800-3910 (contexto de ksu_selinux_hide_running) ##########"
+          sed -n '3800,3910p' security/selinux/ss/services.c
+
+          echo
           echo "########## fin del diagnostico ##########"
 
       - name: Patch SELinux status.c (stock-shape guard, slim5/6)
