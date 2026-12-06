@@ -2083,4 +2083,3128 @@ jobs:
           if n1 != 1:
               sys.exit('::error::anchor1 (kern_table definition) hits=%d - NOT applied' % n1)
           s = s.replace(extern_anchor,
-              'extern int slim28_probe_camouflage_mode; /* slim28: defined in kernel/sig
+              'extern int slim28_probe_camouflage_mode; /* slim28: defined in kernel/signal.c */\n'
+              '\n'
+              + extern_anchor, 1)
+          entry_anchor = (
+              '\t{\n'
+              '\t\t.procname\t= "modprobe",\n')
+          n2 = s.count(entry_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (modprobe sysctl entry) hits=%d - NOT applied' % n2)
+          entry_new = (
+              '\t{\n'
+              '\t\t/* slim28: runtime ablation switch for the kill/ptrace probe view\n'
+              '\t\t * camouflage. bit0 = kill, bit1 = ptrace, bit2 = unix socket\n'
+              '\t\t * view filter (slim30), bit3 = netlink-diag owner filter\n'
+              '\t\t * (slim30), 0 = all off. */\n'
+              '\t\t.procname\t= "proc_view_mask",\n'
+              '\t\t.data\t\t= &slim28_probe_camouflage_mode,\n'
+              '\t\t.maxlen\t\t= sizeof(int),\n'
+              '\t\t.mode\t\t= 0600,\n'
+              '\t\t.proc_handler\t= proc_dointvec,\n'
+              '\t},\n'
+              + entry_anchor)
+          s = s.replace(entry_anchor, entry_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('sysctl toggle registered')
+          PYEOF
+          grep -q 'slim28_probe_camouflage' kernel/sysctl.c \
+            || { echo "::error::sysctl toggle not applied"; exit 1; }
+          grep -n -B2 -A8 '"proc_view_mask"' kernel/sysctl.c
+
+
+      - name: Set camouflage default mode & document new bits (slim30/slim31/slim31c)
+        working-directory: kernel
+        env:
+          CAMO_MODE: ${{ inputs.camouflage_default_mode }}
+          HIDE_PROCS: ${{ inputs.hide_procs || 'false' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim30/slim31/slim31c =${CAMO_MODE} + =="
+          python3 - <<'PYEOF'
+          import os, sys
+          mode = os.environ.get('CAMO_MODE', '1')
+          if os.environ.get('HIDE_PROCS', 'false').strip().lower() != 'true':
+              if mode != '80':
+                  print('-- hide_procs=false -> camouflage mode forced to 80 (bit4 cmdline + bit6 ioprio; bit0 ablation available via echo 81)')
+              mode = '80'
+          if mode not in ('0', '1', '5', '7', '13', '15', '16', '17', '33', '49', '80', '81', '112', '113'):
+              sys.exit('::error::invalid camouflage_default_mode input: %s' % mode)
+          p = 'kernel/signal.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          old_comment = (" * bit0 = kill camouflage (this file), bit1 = ptrace camouflage;\n"
+                         " * 0 = off, 1 = kill only (DEFAULT: no-freeze, kernelsu gone), 2 = ptrace only, 3 = both. */\n")
+          new_comment = (" * bit0 = kill camouflage (this file), bit1 = ptrace camouflage;\n"
+                         " * bit2 = unix-socket view filter (/proc/net/unix + UNIX_DIAG, slim30),\n"
+                         " * bit3 = netlink-diag owner filter (slim30);\n"
+                         " * bit4 = /proc/cmdline verifiedbootstate view filter (slim31);\n"
+                         " * bit5 = getpriority probe camouflage (slim31c, fake nice 0);\n"
+                         " * bit6 = ioprio_set/ioprio_get existence camouflage (slim38, -ESRCH);\n"
+                         " * 0 = off, 1 = kill only (DEFAULT: no-freeze, kernelsu gone), 2 = ptrace only,\n"
+                         " * 3 = both, 5 = kill + unix view, 13 = kill + both socket views,\n"
+                         " * 17 = kill + cmdline filter, 33 = kill + getpriority filter,\n"
+                         " * 49 = kill + cmdline + getpriority, 80 = bit4 + bit6,\n"
+                         " * 81 = 80 + bit0 kill (slim44 experiment; ablation only, not default). */\n")
+          n1 = s.count(old_comment)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (camouflage comment block) hits=%d - NOT applied' % n1)
+          s = s.replace(old_comment, new_comment, 1)
+          old_def = 'int slim28_probe_camouflage_mode = 1;\n'
+          new_def = 'int slim28_probe_camouflage_mode = %s;\n' % mode
+          n2 = s.count(old_def)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (mode default) hits=%d - NOT applied' % n2)
+          s = s.replace(old_def, new_def, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('camouflage default mode set to %s, bit docs extended' % mode)
+          PYEOF
+          grep -n 'slim28_probe_camouflage_mode = ' kernel/signal.c
+
+
+      - name: Patch /proc/net/unix view filter with runtime toggle (slim30, bit2)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim30 /proc/net/unix bit2 =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'net/unix/af_unix.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim30_unix_sock_hidden' in s:
+              print('unix view filter already present - skipping')
+              sys.exit(0)
+          helper = (
+              "/* slim30: /proc/net/unix view consistency with the hidden process view.\n"
+              " * A detector can cross-reference /proc/net/unix against the kill()/proc\n"
+              " * views: a socket bound to a path carrying root-daemon markers while the\n"
+              " * owning process is invisible is direct evidence that something is\n"
+              " * hidden (Futile-hide style), and the same mismatch keeps the detector's\n"
+              " * rescan loop spinning. Hide marker-path sockets for the same reader\n"
+              " * classes slim25/slim28 hide the daemons from (uid>=10000 or shell).\n"
+              " * Gated by bit2 of /proc/sys/kernel/proc_view_mask (variable\n"
+              " * defined in kernel/signal.c). Path markers are substring matches over\n"
+              " * the raw sun_path bytes so abstract (@-prefixed) names are covered too. */\n"
+              "extern int slim28_probe_camouflage_mode;\n"
+              "\n"
+              "static bool slim30_unix_sock_hidden(const struct unix_sock *u)\n"
+              "{\n"
+              "\tstatic const char * const markers[] = {\n"
+              "\t\t\"ksu\", \"kernelsu\", \"susfs\", \"magisk\", \"apatch\", \"apd\",\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tconst char *path;\n"
+              "\tint n, i, j, m;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 4))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tif (!u || !u->addr)\n"
+              "\t\treturn false;\n"
+              "\tpath = u->addr->name->sun_path;\n"
+              "\tn = u->addr->len - (int)sizeof(short);\n"
+              "\tfor (i = 0; i < (int)ARRAY_SIZE(markers); i++) {\n"
+              "\t\tm = strlen(markers[i]);\n"
+              "\t\tfor (j = 0; j + m <= n; j++) {\n"
+              "\t\t\tif (!memcmp(path + j, markers[i], m))\n"
+              "\t\t\t\treturn true;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          helper_anchor = 'static int unix_seq_show(struct seq_file *seq, void *v)\n'
+          n1 = s.count(helper_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (unix_seq_show signature) hits=%d - NOT applied' % n1)
+          s = s.replace(helper_anchor, helper + helper_anchor, 1)
+          old2 = ("\t\tstruct sock *s = v;\n"
+                  "\t\tstruct unix_sock *u = unix_sk(s);\n"
+                  "\t\tunix_state_lock(s);\n")
+          new2 = ("\t\tstruct sock *s = v;\n"
+                  "\t\tstruct unix_sock *u = unix_sk(s);\n"
+                  "\t\tunix_state_lock(s);\n"
+                  "\n"
+                  "\t\t/* slim30: keep /proc/net/unix consistent with the hidden process\n"
+                  "\t\t * view; skip marker-path sockets for unprivileged readers (bit2).\n"
+                  "\t\t * v5.4 unix_state_lock is the global unix_table_lock spinlock,\n"
+                  "\t\t * so unlock before returning. */\n"
+                  "\t\tif (slim30_unix_sock_hidden(u)) {\n"
+                  "\t\t\tunix_state_unlock(s);\n"
+                  "\t\t\treturn 0;\n"
+                  "\t\t}\n")
+          n2 = s.count(old2)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (show body head) hits=%d - NOT applied' % n2)
+          s = s.replace(old2, new2, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('unix view filter inserted (with bit2 toggle)')
+          PYEOF
+          grep -q 'slim30_unix_sock_hidden' net/unix/af_unix.c \
+            || { echo "::error::unix view filter not applied"; exit 1; }
+          grep -n -A6 'slim30_unix_sock_hidden(u)' net/unix/af_unix.c
+
+
+      - name: Patch UNIX_DIAG view filter with runtime toggle (slim30, bit2)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim30 UNIX_DIAG sock_diag unix bit2 =="
+          echo "== v5.4 unix diag net/unix/diag.c /proc/net/unix"
+          echo " proc diag =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'net/unix/diag.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim30_unix_diag_hidden' in s:
+              print('unix diag filter already present - skipping')
+              sys.exit(0)
+          helper = (
+              "/* slim30: UNIX_DIAG view consistency with the hidden process view.\n"
+              " * Same semantics as the slim30 /proc/net/unix filter in af_unix.c:\n"
+              " * marker-path sockets must not be visible to unprivileged readers\n"
+              " * (uid>=10000 or shell) whose process view slim25/slim28 already\n"
+              " * hides, or the diag answer re-opens the mismatch evidence. Gated\n"
+              " * by bit2 of /proc/sys/kernel/proc_view_mask (variable\n"
+              " * defined in kernel/signal.c). The dump runs under\n"
+              " * spin_lock(&unix_table_lock), same protection unix_seq_show uses\n"
+              " * for u->addr, so reading addr/path here is safe. */\n"
+              "extern int slim28_probe_camouflage_mode;\n"
+              "\n"
+              "static bool slim30_unix_diag_hidden(const struct unix_sock *u)\n"
+              "{\n"
+              "\tstatic const char * const markers[] = {\n"
+              "\t\t\"ksu\", \"kernelsu\", \"susfs\", \"magisk\", \"apatch\", \"apd\",\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tconst char *path;\n"
+              "\tint n, i, j, m;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 4))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tif (!u || !u->addr)\n"
+              "\t\treturn false;\n"
+              "\tpath = u->addr->name->sun_path;\n"
+              "\tn = u->addr->len - (int)sizeof(short);\n"
+              "\tfor (i = 0; i < (int)ARRAY_SIZE(markers); i++) {\n"
+              "\t\tm = strlen(markers[i]);\n"
+              "\t\tfor (j = 0; j + m <= n; j++) {\n"
+              "\t\t\tif (!memcmp(path + j, markers[i], m))\n"
+              "\t\t\t\treturn true;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          helper_anchor = 'static int unix_diag_dump(struct sk_buff *skb, struct netlink_callback *cb)\n'
+          n1 = s.count(helper_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (unix_diag_dump signature) hits=%d - NOT applied' % n1)
+          s = s.replace(helper_anchor, helper + helper_anchor, 1)
+          old2 = ("sk_for_each(sk, &unix_socket_table[slot]) {\n"
+                  "\t\t\tif (!net_eq(sock_net(sk), net))\n"
+                  "\t\t\t\tcontinue;\n")
+          new2 = ("sk_for_each(sk, &unix_socket_table[slot]) {\n"
+                  "\t\t\tif (!net_eq(sock_net(sk), net))\n"
+                  "\t\t\t\tcontinue;\n"
+                  "\n"
+                  "\t\t\t/* slim30: hide marker-path sockets from unprivileged\n"
+                  "\t\t\t * readers (bit2); skipping keeps num accounting intact\n"
+                  "\t\t\t * since next: does num++. */\n"
+                  "\t\t\tif (slim30_unix_diag_hidden(unix_sk(sk)))\n"
+                  "\t\t\t\tgoto next;\n")
+          n2 = s.count(old2)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (sk_for_each loop head) hits=%d - NOT applied' % n2)
+          s = s.replace(old2, new2, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('unix diag filter inserted (with bit2 toggle)')
+          PYEOF
+          grep -q 'slim30_unix_diag_hidden' net/unix/diag.c \
+            || { echo "::error::unix diag filter not applied"; exit 1; }
+          grep -n -A4 'slim30_unix_diag_hidden(unix_sk(sk))' net/unix/diag.c
+
+
+      - name: Patch netlink-diag owner view filter with runtime toggle (slim30, bit3)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim30 netlink diag bit3 =="
+          echo "== owner task comm netlink socket dump =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'net/netlink/diag.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim30_nl_sk_hidden' in s:
+              print('netlink diag filter already present - skipping')
+              sys.exit(0)
+          old_inc = '#include "af_netlink.h"\n'
+          new_inc = ('#include "af_netlink.h"\n'
+                     '#include <linux/pid.h>\n'
+                     '#include <linux/cred.h>\n')
+          n0 = s.count(old_inc)
+          if n0 != 1:
+              sys.exit('::error::anchor0 (af_netlink.h include) hits=%d - NOT applied' % n0)
+          s = s.replace(old_inc, new_inc, 1)
+          helper = (
+              "/* slim30: netlink-diag view consistency with the hidden process view.\n"
+              " * A netlink socket owned by a root daemon that slim25 hides from /proc\n"
+              " * must not be dumped to the same reader classes, or \"diag says the\n"
+              " * owner exists / proc says absent\" becomes fresh mismatch evidence and\n"
+              " * keeps the detector's rescan loop spinning. The daemon's netlink\n"
+              " * portid defaults to its pid, so resolve the owner task and match the\n"
+              " * same comm list slim27/28 use (strcmp exact match). Kernel-owned\n"
+              " * sockets (portid 0) resolve to no task and stay visible. Gated by\n"
+              " * bit3 of /proc/sys/kernel/proc_view_mask (variable defined\n"
+              " * in kernel/signal.c). */\n"
+              "extern int slim28_probe_camouflage_mode;\n"
+              "\n"
+              "static bool slim30_nl_sk_hidden(struct sock *sk)\n"
+              "{\n"
+              "\tstatic const char * const hidden[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t};\n"
+              "\tstruct netlink_sock *nlk = nlk_sk(sk);\n"
+              "\tstruct task_struct *task;\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tbool found = false;\n"
+              "\tint i;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 8))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\trcu_read_lock();\n"
+              "\ttask = get_pid_task(find_vpid(nlk->portid), PIDTYPE_PID);\n"
+              "\tif (task) {\n"
+              "\t\tfor (i = 0; i < ARRAY_SIZE(hidden); i++) {\n"
+              "\t\t\tif (!strcmp(task->comm, hidden[i]) ||\n"
+              "\t\t\t    !strcmp(task->group_leader->comm, hidden[i])) {\n"
+              "\t\t\t\tfound = true;\n"
+              "\t\t\t\tbreak;\n"
+              "\t\t\t}\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\trcu_read_unlock();\n"
+              "\t/* slim33: get_pid_task() takes a reference; drop it before return. */\n"
+              "\tif (task)\n"
+              "\t\tput_task_struct(task);\n"
+              "\treturn found;\n"
+              "}\n"
+              "\n")
+          helper_anchor = ('static int __netlink_diag_dump(struct sk_buff *skb, struct netlink_callback *cb,\n')
+          n1 = s.count(helper_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (__netlink_diag_dump signature) hits=%d - NOT applied' % n1)
+          s = s.replace(helper_anchor, helper + helper_anchor, 1)
+          old2 = ("\t\tif (!net_eq(sock_net(sk), net))\n"
+                  "\t\t\tcontinue;\n"
+                  "\n"
+                  "\t\tif (sk_diag_fill(sk, skb, req,\n")
+          new2 = ("\t\tif (!net_eq(sock_net(sk), net))\n"
+                  "\t\t\tcontinue;\n"
+                  "\n"
+                  "\t\t/* slim30: skip sockets owned by hidden daemons (bit3). The\n"
+                  "\t\t * rhashtable iterator keeps its position across dump batches,\n"
+                  "\t\t * so consistent skipping needs no counter bookkeeping here. */\n"
+                  "\t\tif (slim30_nl_sk_hidden(sk))\n"
+                  "\t\t\tcontinue;\n"
+                  "\n"
+                  "\t\tif (sk_diag_fill(sk, skb, req,\n")
+          n2 = s.count(old2)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (rhashtable loop head) hits=%d - NOT applied' % n2)
+          s = s.replace(old2, new2, 1)
+          old3 = ("\t\tif (num < s_num) {\n"
+                  "\t\t\tnum++;\n"
+                  "\t\t\tcontinue;\n"
+                  "\t\t}\n")
+          new3 = ("\t\tif (num < s_num) {\n"
+                  "\t\t\tnum++;\n"
+                  "\t\t\tcontinue;\n"
+                  "\t\t}\n"
+                  "\n"
+                  "\t\t/* slim30: same owner filter for the bound list (bit3); the\n"
+                  "\t\t * skipped entry still counts toward num so batch resumption\n"
+                  "\t\t * stays consistent. */\n"
+                  "\t\tif (slim30_nl_sk_hidden(sk)) {\n"
+                  "\t\t\tnum++;\n"
+                  "\t\t\tcontinue;\n"
+                  "\t\t}\n")
+          n3 = s.count(old3)
+          if n3 != 1:
+              sys.exit('::error::anchor3 (mc_list num block) hits=%d - NOT applied' % n3)
+          s = s.replace(old3, new3, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('netlink diag filter inserted (with bit3 toggle)')
+          PYEOF
+          grep -q 'slim30_nl_sk_hidden' net/netlink/diag.c \
+            || { echo "::error::netlink diag filter not applied"; exit 1; }
+          grep -n -A4 'slim30_nl_sk_hidden(sk)' net/netlink/diag.c
+
+
+      - name: Patch /proc/cmdline verifiedbootstate view filter (slim31, bit4)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim31 /proc/cmdline uid>=10000/shell androidboot.verifiedbootstate= token =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'fs/proc/cmdline.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim31_cmdline' in s:
+              print('cmdline view filter already present - skipping')
+              sys.exit(0)
+          sig_anchor = 'static int cmdline_proc_show(struct seq_file *m, void *v)\n'
+          n1 = s.count(sig_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (cmdline_proc_show signature) hits=%d - NOT applied' % n1)
+          prelude = (
+              '#include <linux/cred.h> /* slim31_cmdline: current_uid */\n'
+              '#include <linux/string.h> /* slim31_cmdline: strncmp */\n'
+              '\n'
+              'extern int slim28_probe_camouflage_mode; /* slim31_cmdline: shared runtime toggle, defined in kernel/signal.c */\n'
+              '\n')
+          s = s.replace(sig_anchor, prelude + sig_anchor, 1)
+          tail_anchor = (
+              '\tseq_puts(m, saved_command_line);\n'
+              '\tseq_putc(m, \'\\n\');\n'
+              '\treturn 0;\n')
+          n2 = s.count(tail_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (seq_puts tail) hits=%d - NOT applied' % n2)
+          tail_new = (
+              '\t/* slim31_cmdline: hide the androidboot.verifiedbootstate= token from\n'
+              '\t * unprivileged readers when bit4 is set, so /proc/cmdline stays\n'
+              '\t * consistent with the spoofed ro.boot.verifiedbootstate property.\n'
+              '\t * The token is skipped (not rewritten): orange/green differ in\n'
+              '\t * length, in-place rewriting would need a memmove of the whole\n'
+              '\t * cmdline and is riskier than simply omitting this one token. */\n'
+              '\tif ((slim28_probe_camouflage_mode & 16) &&\n'
+              '\t    (current_uid().val >= 10000 || current_uid().val == 2000)) {\n'
+              '\t\tconst char *p = saved_command_line;\n'
+              '\t\tint first = 1;\n'
+              '\n'
+              '\t\twhile (*p) {\n'
+              '\t\t\tconst char *tok;\n'
+              '\n'
+              '\t\t\twhile (*p == \' \')\n'
+              '\t\t\t\tp++;\n'
+              '\t\t\tif (!*p)\n'
+              '\t\t\t\tbreak;\n'
+              '\t\t\ttok = p;\n'
+              '\t\t\twhile (*p && *p != \' \')\n'
+              '\t\t\t\tp++;\n'
+              '\t\t\tif (strncmp(tok, "androidboot.verifiedbootstate=", 30) != 0) {\n'
+              '\t\t\t\tif (!first)\n'
+              '\t\t\t\t\tseq_putc(m, \' \');\n'
+              '\t\t\t\tseq_write(m, tok, p - tok);\n'
+              '\t\t\t\tfirst = 0;\n'
+              '\t\t\t}\n'
+              '\t\t}\n'
+              '\t\tseq_putc(m, \'\\n\');\n'
+              '\t\treturn 0;\n'
+              '\t}\n'
+              + tail_anchor)
+          s = s.replace(tail_anchor, tail_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('cmdline view filter inserted (bit4 gated)')
+          PYEOF
+          grep -q 'slim31_cmdline' fs/proc/cmdline.c \
+            || { echo "::error::cmdline view filter not applied"; exit 1; }
+          grep -n -A8 'slim31_cmdline' fs/proc/cmdline.c
+
+
+      - name: Patch getpriority probe view filter (slim31c, bit5)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim31c getpriority(PRIO_PROCESS) bit5 nice=0 ESRCH =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'kernel/sys.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim31c_getprio' in s:
+              print('getpriority view filter already present - skipping')
+              sys.exit(0)
+          helper = (
+              "#include <linux/string.h> /* slim31c_getprio: strcmp */\n"
+              "\n"
+              "/* slim31c: getpriority() probe view camouflage. A detector can\n"
+              " * cross-check kill(pid, 0) against getpriority(PRIO_PROCESS, pid)\n"
+              " * for root daemons. slim31b answered -ESRCH (agreeing with the\n"
+              " * kill view), but that contradiction made the detector retry-storm\n"
+              " * exactly like the kill() ESRCH did (test device froze at 40%).\n"
+              " * Instead, answer a fake plain nice 0: no error, no contradiction,\n"
+              " * looks like any normal process. Gated by bit5 of the runtime\n"
+              " * toggle /proc/sys/kernel/proc_view_mask (variable\n"
+              " * defined in kernel/signal.c). */\n"
+              "extern int slim28_probe_camouflage_mode;\n"
+              "\n"
+              "static bool slim31c_getprio_hidden(const struct task_struct *task)\n"
+              "{\n"
+              "\tstatic const char * const hidden[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tint i;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 32))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tfor (i = 0; i < ARRAY_SIZE(hidden); i++) {\n"
+              "\t\tif (!strcmp(task->comm, hidden[i]) ||\n"
+              "\t\t    !strcmp(task->group_leader->comm, hidden[i]))\n"
+              "\t\t\treturn true;\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          fn_anchor = "SYSCALL_DEFINE2(getpriority, int, which, int, who)\n"
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (getpriority signature) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+          branch_anchor = (
+              "\tcase PRIO_PROCESS:\n"
+              "\t\tif (who)\n"
+              "\t\t\tp = find_task_by_vpid(who);\n"
+              "\t\telse\n"
+              "\t\t\tp = current;\n"
+              "\t\tif (p) {\n")
+          n2 = s.count(branch_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (PRIO_PROCESS branch) hits=%d - NOT applied' % n2)
+          fn_off = s.find('SYSCALL_DEFINE2(getpriority, int, which, int, who)')
+          window = s[fn_off:fn_off + 6000]
+          set_nice = ('int nice;' in window)
+          exit_stmt = 'goto out_unlock;' if 'out_unlock:' in window else 'break;'
+          hidden_body = (
+              "\t\t/* slim31c: hidden targets answer fake nice 0 (no error),\n"
+              "\t\t * so probing them looks like probing any idle process. */\n"
+              "\t\tif (p && slim31c_getprio_hidden(p)) {\n"
+              + ("\t\t\tnice = 0;\n" if set_nice else "")
+              + "\t\t\tretval = 0;\n"
+              + "\t\t\t" + exit_stmt + "\n"
+              + "\t\t}\n"
+              + "\t\tif (p) {\n")
+          branch_new = branch_anchor.replace("\t\tif (p) {\n", hidden_body)
+          print('getpriority exit=%s, sets nice=%s' % (exit_stmt, set_nice))
+          s = s.replace(branch_anchor, branch_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('getpriority probe view filter inserted (bit5 gated, fake nice 0)')
+          PYEOF
+          grep -q 'slim31c_getprio' kernel/sys.c \
+            || { echo "::error::getpriority view filter not applied"; exit 1; }
+          grep -n -A3 'slim31c_getprio_hidden(p)' kernel/sys.c
+
+
+      - name: Alias ksud comm at exec time (slim34, slim35 anchor fix)
+        working-directory: kernel
+        env:
+          DAEMON_COMM: ${{ inputs.daemon_comm || 'vendor.audio' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim34 exec ksud comm ${DAEMON_COMM} =="
+          python3 - <<'PYEOF'
+          import os, re, sys
+          alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
+          if not re.fullmatch(r'[A-Za-z0-9._-]{1,15}', alias):
+              sys.exit('::error::daemon_comm must be 1..15 chars of [A-Za-z0-9._-] (comm is 16 bytes incl NUL)')
+          p = 'fs/exec.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim34: daemon comm alias' in s:
+              print('comm alias already present - skipping')
+              sys.exit(0)
+          m = re.search(r'^void setup_new_exec\(\s*struct linux_binprm\s*\*\s*bprm\)\s*\n\{\n', s, re.M)
+          if not m:
+              sys.exit('::error::setup_new_exec not found in fs/exec.c - comm alias NOT applied (slim35 fail-fast)')
+          i = s.index('{', m.start())
+          depth, j = 0, i
+          while j < len(s):
+              if s[j] == '{':
+                  depth += 1
+              elif s[j] == '}':
+                  depth -= 1
+                  if depth == 0:
+                      break
+              j += 1
+          body = s[i:j + 1]
+          call = re.search(r'^([ \t]*)__?set_task_comm\([^\n]*\);\n', body, re.M)
+          if call:
+              ind = call.group(1)
+              repl = (ind + '/* slim34: daemon comm alias (ksud -> ' + alias + ') */\n'
+                      + ind + 'if (bprm->filename && strstr(bprm->filename, "ksud"))\n'
+                      + ind + '\t__set_task_comm(current, "' + alias + '", true);\n'
+                      + ind + 'else\n'
+                      + call.group(0))
+              start = i + call.start()
+              s = s[:start] + repl + s[start + len(call.group(0)):]
+              print('comm alias applied around existing set_task_comm()')
+          else:
+              ind = '\t'
+              ins = ('\n' + ind + '/* slim34: daemon comm alias (ksud -> ' + alias + ') */\n'
+                     + ind + 'if (bprm->filename && strstr(bprm->filename, "ksud"))\n'
+                     + ind + '\t__set_task_comm(current, "' + alias + '", true);\n')
+              s = s[:j] + ins + s[j:]
+              print('comm alias appended at setup_new_exec() end (no set_task_comm inside)')
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          PYEOF
+          grep -q "slim34: daemon comm alias" fs/exec.c \
+            || { echo "::error::comm alias not applied (see step output)"; exit 1; }
+          grep -q "__set_task_comm(current, \"${DAEMON_COMM}\", true)" fs/exec.c \
+            || { echo "::error::comm alias assertion failed"; exit 1; }
+          grep -n -B3 -A6 'slim34: daemon comm alias' fs/exec.c
+          echo "-- exec: ksud will appear as ${DAEMON_COMM} in /proc, ps, kill and socket views"
+
+
+      - name: Alias daemon comm at __set_task_comm choke point (slim36)
+        working-directory: kernel
+        env:
+          DAEMON_COMM: ${{ inputs.daemon_comm || 'vendor.audio' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim36 __set_task_comm() exec prctl(PR_SET_NAME) =="
+          python3 - <<'PYEOF'
+          import os, re, sys
+          alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
+          if not re.fullmatch(r'[A-Za-z0-9._-]{1,15}', alias):
+              sys.exit('::error::daemon_comm must be 1..15 chars of [A-Za-z0-9._-]')
+          p = 'fs/exec.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim36_comm_alias' in s:
+              print('comm alias choke point already present - skipping')
+              sys.exit(0)
+          anchor = (
+              "void __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)\n"
+              "{\n"
+              "\ttask_lock(tsk);\n")
+          n = s.count(anchor)
+          if n != 1:
+              sys.exit('::error::anchor (__set_task_comm head) hits=%d - NOT applied' % n)
+          new = (
+              "void __set_task_comm(struct task_struct *tsk, const char *buf, bool exec)\n"
+              "{\n"
+              "\t/* slim36: comm alias at the single choke point. Every comm change\n"
+              "\t * (exec -> kbasename(filename), prctl(PR_SET_NAME), pthread_setname_np)\n"
+              "\t * passes through here; renaming only at setup_new_exec (slim34/35)\n"
+              "\t * was overwritten by the daemon's own PR_SET_NAME call. Exact-match the\n"
+              "\t * daemon names and substitute the alias; thread names are left alone. */\n"
+              "\tstatic const char * const slim36_comm_alias_names[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t};\n"
+              "\tint slim36_i;\n"
+              "\n"
+              "\tfor (slim36_i = 0; slim36_i < (int)(sizeof(slim36_comm_alias_names) / sizeof(slim36_comm_alias_names[0])); slim36_i++) {\n"
+              "\t\tif (!strcmp(buf, slim36_comm_alias_names[slim36_i])) {\n"
+              "\t\t\tbuf = \"%s\";\n"
+              "\t\t\tbreak;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\ttask_lock(tsk);\n") % alias
+          s = s.replace(anchor, new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('comm alias choke point inserted (slim36)')
+          PYEOF
+          grep -q 'slim36_comm_alias_names' fs/exec.c \
+            || { echo "::error::comm alias choke point not applied"; exit 1; }
+          grep -n -A4 'slim36_comm_alias_names\[' fs/exec.c | head -8
+          echo "-- exec: every comm change for ksud/ksu/susfsd now becomes ${DAEMON_COMM}"
+
+      - name: Alias ksud cmdline content for unprivileged readers (slim35)
+        working-directory: kernel
+        env:
+          DAEMON_COMM: ${{ inputs.daemon_comm || 'vendor.audio' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim35 /proc/<pid>/cmdline uid>=10000/shell comm =="
+          python3 - <<'PYEOF'
+          import os, re, sys
+          alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
+          if not re.fullmatch(r'[A-Za-z0-9._-]{1,15}', alias):
+              sys.exit('::error::daemon_comm must be 1..15 chars of [A-Za-z0-9._-]')
+          p = 'fs/proc/base.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim35_cmdline_alias' in s:
+              print('cmdline alias already present - skipping')
+              sys.exit(0)
+          fn_anchor = "static ssize_t proc_pid_cmdline_read(struct file *file, char __user *buf,\n"
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (proc_pid_cmdline_read) hits=%d - NOT applied' % n1)
+          helper = (
+              "#include <linux/cred.h> /* slim35_cmdline_alias: current_uid */\n"
+              "\n"
+              "/* slim35: cmdline view alias for renamed daemons. comm is aliased at\n"
+              " * exec (slim34); argv still carries the real path. For uid>=10000/shell\n"
+              " * readers, if the first 256 bytes of argv contain \"ksu\", answer with\n"
+              " * the same alias string so /proc/<pid>/cmdline agrees with comm.\n"
+              " * root/system keep the real cmdline. */\n"
+              "static bool slim35_has_ksu(const char *s, int n)\n"
+              "{\n"
+              "\tint i;\n"
+              "\n"
+              "\tfor (i = 0; i + 3 <= n; i++)\n"
+              "\t\tif (s[i] == 'k' && s[i+1] == 's' && s[i+2] == 'u')\n"
+              "\t\t\treturn true;\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n"
+              "static bool slim35_cmdline_alias(struct task_struct *tsk, const char *alias,\n"
+              "\t\t\t       ssize_t *alen)\n"
+              "{\n"
+              "\tstruct mm_struct *mm;\n"
+              "\tunsigned long len;\n"
+              "\tchar kbuf[256];\n"
+              "\tint n;\n"
+              "\n"
+              "\tif (!(current_uid().val >= 10000 || current_uid().val == 2000))\n"
+              "\t\treturn false;\n"
+              "\tmm = get_task_mm(tsk);\n"
+              "\tif (!mm)\n"
+              "\t\treturn false;\n"
+              "\tlen = mm->arg_end - mm->arg_start;\n"
+              "\tif (!len)\n"
+              "\t\tgoto out;\n"
+              "\tif (len > sizeof(kbuf))\n"
+              "\t\tlen = sizeof(kbuf);\n"
+              "\tn = access_remote_vm(mm, mm->arg_start, kbuf, len, FOLL_FORCE);\n"
+              "\tif (n <= 0)\n"
+              "\t\tgoto out;\n"
+              "\tif (slim35_has_ksu(kbuf, n)) {\n"
+              "\t\tmmput(mm);\n"
+              "\t\t*alen = strlen(alias) + 1;\n"
+              "\t\treturn true;\n"
+              "\t}\n"
+              "out:\n"
+              "\tmmput(mm);\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n")
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+          body_anchor = (
+              "\ttsk = get_proc_task(file_inode(file));\n"
+              "\tif (!tsk)\n"
+              "\t\treturn -ESRCH;\n"
+              "\tret = get_task_cmdline(tsk, buf, count, pos);\n")
+          n2 = s.count(body_anchor)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (cmdline body) hits=%d - NOT applied' % n2)
+          body_new = (
+              "\ttsk = get_proc_task(file_inode(file));\n"
+              "\tif (!tsk)\n"
+              "\t\treturn -ESRCH;\n"
+              "\t/* slim35: renamed daemons answer argv with their alias. */\n"
+              "\t{\n"
+              "\t\tstatic const char slim35_alias[] = \"%s\";\n"
+              "\t\tssize_t alen = 0;\n"
+              "\n"
+              "\t\tif (slim35_cmdline_alias(tsk, slim35_alias, &alen)) {\n"
+              "\t\t\tsize_t off = (size_t)*pos;\n"
+              "\t\t\tsize_t n;\n"
+              "\n"
+              "\t\t\tif (off >= (size_t)alen) {\n"
+              "\t\t\t\tput_task_struct(tsk);\n"
+              "\t\t\t\treturn 0;\n"
+              "\t\t\t}\n"
+              "\t\t\tn = (size_t)alen - off;\n"
+              "\t\t\tif (n > count)\n"
+              "\t\t\t\tn = count;\n"
+              "\t\t\tif (copy_to_user(buf, slim35_alias + off, n)) {\n"
+              "\t\t\t\tput_task_struct(tsk);\n"
+              "\t\t\t\treturn -EFAULT;\n"
+              "\t\t\t}\n"
+              "\t\t\t*pos += n;\n"
+              "\t\t\tput_task_struct(tsk);\n"
+              "\t\t\treturn n;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\tret = get_task_cmdline(tsk, buf, count, pos);\n") % alias
+          s = s.replace(body_anchor, body_new, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('cmdline view alias inserted (slim35)')
+          PYEOF
+          grep -q 'slim35_cmdline_alias' fs/proc/base.c \
+            || { echo "::error::cmdline alias not applied"; exit 1; }
+          ! grep -q 'strnstr(' fs/proc/base.c \
+            || { echo "::error::strnstr still present - 5.4 has no strnstr (implicit decl truncates the pointer)"; exit 1; }
+          test "$(grep -c 'slim35_has_ksu' fs/proc/base.c)" -eq 2 \
+            || { echo "::error::slim35_has_ksu helper/call count != 2"; exit 1; }
+          grep -n -A2 'slim35_cmdline_alias(tsk' fs/proc/base.c
+          echo "-- cmdline: ksud argv shows as ${DAEMON_COMM} for apps/shell"
+
+      - name: Spoof overlayfs statfs for unprivileged readers (slim23)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim23 app/shell overlayfs =="
+          MAGIC="${{ inputs.fake_fs_magic || '0xEF53' }}"
+          python3 - "$MAGIC" <<'PYEOF'
+          import re, sys
+          magic = sys.argv[1].strip()
+          if not re.fullmatch(r'0x[0-9a-fA-F]{1,8}', magic):
+              sys.exit('::error::fake_fs_magic must look like 0xEF53 (got %r)' % magic)
+          p = 'fs/statfs.c'
+          s = open(p).read()
+          if 'slim23: overlay statfs spoof' in s:
+              print('statfs spoof already present - skipping')
+              sys.exit(0)
+          fn = 'int vfs_statfs(const struct path *path, struct kstatfs *buf)'
+          if s.count(fn) != 1:
+              sys.exit('::error::vfs_statfs definition not found in fs/statfs.c')
+
+          def find_body(src, fn_sig):
+              idx = src.index(fn_sig)
+              b_start = src.index('{', idx)
+              depth = 0
+              j = b_start
+              while j < len(src):
+                  if src[j] == '{':
+                      depth += 1
+                  elif src[j] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          return b_start, j + 1
+                  j += 1
+              sys.exit('::error::vfs_statfs body: unbalanced braces in fs/statfs.c')
+
+          body_start, body_end = find_body(s, fn)
+          body = s[body_start:body_end]
+
+          # Anchor on the function's final return statement rather than on
+          # calculate_f_flags(), which some vendor trees call more than once
+          # inside vfs_statfs() (e.g. on a retry branch).
+          ret_matches = list(re.finditer(r'return\s+\w+;\s*(?=\}\s*\Z)', body))
+          if len(ret_matches) != 1:
+              sys.exit('::error::vfs_statfs trailing return not found (%d hits) in fs/statfs.c' % len(ret_matches))
+          ret = ret_matches[0]
+
+          if '#include <linux/cred.h>' not in s:
+              s = s.replace(fn, '#include <linux/cred.h>\n' + fn, 1)
+              body_start, body_end = find_body(s, fn)
+              body = s[body_start:body_end]
+              ret_matches = list(re.finditer(r'return\s+\w+;\s*(?=\}\s*\Z)', body))
+              if len(ret_matches) != 1:
+                  sys.exit('::error::vfs_statfs trailing return lost after include insertion (%d hits)' % len(ret_matches))
+              ret = ret_matches[0]
+
+          spoof = (
+              '\t/* slim23: overlay statfs spoof - report the underlying fs type\n'
+              '\t * to unprivileged readers instead of OVERLAYFS_SUPER_MAGIC. */\n'
+              '\tif (!error && buf->f_type == 0x794c7630u &&\n'
+              '\t    (current_uid().val >= 10000 || current_uid().val == 2000)) {\n'
+              '\t\tbuf->f_type = %su;\n'
+              '\t\tbuf->f_namelen = 255;\n'
+              '\t}\n' % magic)
+          new_body = body[:ret.start()] + spoof + body[ret.start():]
+          s = s[:body_start] + new_body + s[body_end:]
+          open(p, 'w').write(s)
+          print('statfs spoof installed (overlay -> %s)' % magic)
+          PYEOF
+          grep -q 'slim23: overlay statfs spoof' fs/statfs.c \
+            || { echo "::error::statfs spoof not applied"; exit 1; }
+          grep -q "buf->f_type = ${MAGIC}u;" fs/statfs.c \
+            || { echo "::error::statfs spoof magic assertion failed (${MAGIC})"; exit 1; }
+          echo "-- statfs: app/shell now see ${MAGIC} for overlay mounts"
+
+      - name: Camouflage ioprio_set/ioprio_get existence probes (slim38, bit6)
+        working-directory: kernel
+        env:
+          DAEMON_COMM: ${{ inputs.daemon_comm || 'vendor.audio' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim38 ioprio_set()/ioprio_get() bit6 =="
+          python3 - <<'PYEOF'
+          import os, re, sys
+          alias = os.environ.get('DAEMON_COMM', 'vendor.audio').strip()
+          if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', alias):
+              sys.exit('::error::DAEMON_COMM is not a safe comm alias: %r' % alias)
+          p = 'block/ioprio.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim38_task_hidden' in s:
+              print('ioprio camouflage already present - skipping')
+              sys.exit(0)
+
+          inc_anchor = '#include <linux/pid_namespace.h>\n'
+          n0 = s.count(inc_anchor)
+          if n0 != 1:
+              sys.exit('::error::anchor0 (pid_namespace include) hits=%d - NOT applied' % n0)
+          s = s.replace(inc_anchor, inc_anchor + '#include <linux/string.h> /* slim38: strcmp */\n', 1)
+
+          helper = (
+              "\n"
+              "extern int slim28_probe_camouflage_mode; /* defined in kernel/signal.c */\n"
+              "\n"
+              "/* slim38: ioprio_set()/ioprio_get() existence-probe view camouflage.\n"
+              " * A detector enumerates live pids with ioprio_set(IOPRIO_WHO_PROCESS, pid):\n"
+              " * -ESRCH means absent, anything else means present. A daemon that is\n"
+              " * invisible in /proc but present here is a direct contradiction, so the\n"
+              " * hidden list must be absent here as well (ret stays -ESRCH). Gated by\n"
+              " * bit6 of /proc/sys/kernel/slim28_probe_camouflage for the same reader\n"
+              " * classes (uid>=10000 or shell) as the kill()/getpriority camouflage. */\n"
+              "static bool slim38_task_hidden(struct task_struct *p)\n"
+              "{\n"
+              "\tstatic const char * const hidden[] = {\n"
+              "\t\t\"ksud\", \"ksu\", \"susfsd\", \"kernelsu\", \"su\", \"magiskd\", \"apd\",\n"
+              "\t\t\"" + alias + "\", /* slim34 comm alias */\n"
+              "\t};\n"
+              "\tu32 uid = current_uid().val;\n"
+              "\tint i;\n"
+              "\n"
+              "\tif (!(slim28_probe_camouflage_mode & 64))\n"
+              "\t\treturn false;\n"
+              "\tif (!(uid >= 10000 || uid == 2000))\n"
+              "\t\treturn false;\n"
+              "\tfor (i = 0; i < (int)(sizeof(hidden) / sizeof(hidden[0])); i++) {\n"
+              "\t\tif (!strcmp(p->comm, hidden[i]))\n"
+              "\t\t\treturn true;\n"
+              "\t}\n"
+              "\treturn false;\n"
+              "}\n"
+              "\n"
+              "static bool slim38_pgrp_hidden(struct pid *pgrp)\n"
+              "{\n"
+              "\tstruct task_struct *p;\n"
+              "\n"
+              "\tif (!pgrp)\n"
+              "\t\treturn false;\n"
+              "\tp = pid_task(pgrp, PIDTYPE_PGID);\n"
+              "\treturn p && slim38_task_hidden(p);\n"
+              "}\n"
+              "\n")
+          fn_anchor = 'SYSCALL_DEFINE3(ioprio_set, int, which, int, who, int, ioprio)\n'
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (ioprio_set signature) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+
+          a_set_proc = ("\t\t\tp = find_task_by_vpid(who);\n"
+                        "\t\t\tif (p)\n"
+                        "\t\t\t\tret = set_task_ioprio(p, ioprio);\n")
+          n2 = s.count(a_set_proc)
+          if n2 != 1:
+              sys.exit('::error::anchor2 (ioprio_set PRIO_PROCESS) hits=%d - NOT applied' % n2)
+          s = s.replace(a_set_proc,
+                         "\t\t\tp = find_task_by_vpid(who);\n"
+                         "\t\t\tif (p && slim38_task_hidden(p))\n"
+                         "\t\t\t\tbreak; /* slim38: hidden -> stay -ESRCH */\n"
+                         "\t\t\tif (p)\n"
+                         "\t\t\t\tret = set_task_ioprio(p, ioprio);\n", 1)
+
+          a_set_pgrp = ("\t\t\tpgrp = find_vpid(who);\n"
+                        "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"
+                        "\t\t\t\tret = set_task_ioprio(p, ioprio);\n")
+          n3 = s.count(a_set_pgrp)
+          if n3 != 1:
+              sys.exit('::error::anchor3 (ioprio_set WHO_PGRP) hits=%d - NOT applied' % n3)
+          s = s.replace(a_set_pgrp,
+                         "\t\t\tpgrp = find_vpid(who);\n"
+                         "\t\t\tif (slim38_pgrp_hidden(pgrp))\n"
+                         "\t\t\t\tbreak; /* slim38: hidden -> stay -ESRCH */\n"
+                         "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"
+                         "\t\t\t\tret = set_task_ioprio(p, ioprio);\n", 1)
+
+          a_get_proc = ("\t\t\tp = find_task_by_vpid(who);\n"
+                        "\t\t\tif (p)\n"
+                         "\t\t\t\tret = get_task_ioprio(p);\n")
+          n4 = s.count(a_get_proc)
+          if n4 != 1:
+              sys.exit('::error::anchor4 (ioprio_get WHO_PROCESS) hits=%d - NOT applied' % n4)
+          s = s.replace(a_get_proc,
+                         "\t\t\tp = find_task_by_vpid(who);\n"
+                         "\t\t\tif (p && slim38_task_hidden(p))\n"
+                         "\t\t\t\tbreak; /* slim38: hidden -> stay -ESRCH */\n"
+                         "\t\t\tif (p)\n"
+                         "\t\t\t\tret = get_task_ioprio(p);\n", 1)
+
+          a_get_pgrp = ("\t\t\t\tpgrp = find_vpid(who);\n"
+                         "\t\t\tread_lock(&tasklist_lock);\n"          # vendor tree
+                         "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"
+                         "\t\t\t\ttmpio = get_task_ioprio(p);\n")
+          a_get_pgrp_vanilla = ("\t\t\t\tpgrp = find_vpid(who);\n"
+                         "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"   # vanilla: no tasklist_lock
+                         "\t\t\t\ttmpio = get_task_ioprio(p);\n")
+          use_lock = s.count(a_get_pgrp) == 1
+          n5 = s.count(a_get_pgrp) + s.count(a_get_pgrp_vanilla)
+          if n5 != 1:
+              sys.exit('::error::anchor5 (ioprio_get WHO_PGRP) hits=%d - NOT applied' % n5)
+          if use_lock:
+              s = s.replace(a_get_pgrp,
+                         "\t\t\t\tpgrp = find_vpid(who);\n"
+                         "\t\t\tif (slim38_pgrp_hidden(pgrp))\n"
+                         "\t\t\t\tbreak; /* slim38: hidden -> stay -ESRCH (before tasklist_lock) */\n"
+                         "\t\t\tread_lock(&tasklist_lock);\n"
+                         "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"
+                         "\t\t\t\ttmpio = get_task_ioprio(p);\n", 1)
+          else:
+              s = s.replace(a_get_pgrp_vanilla,
+                         "\t\t\t\tpgrp = find_vpid(who);\n"
+                         "\t\t\tif (slim38_pgrp_hidden(pgrp))\n"
+                         "\t\t\t\tbreak; /* slim38: hidden -> stay -ESRCH */\n"
+                         "\t\t\tdo_each_pid_thread(pgrp, PIDTYPE_PGID, p) {\n"
+                         "\t\t\t\ttmpio = get_task_ioprio(p);\n", 1)
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('ioprio_set/ioprio_get camouflage inserted (bit6 gated, alias=%s)' % alias)
+          PYEOF
+          grep -q 'slim38_task_hidden' block/ioprio.c \
+            || { echo "::error::ioprio camouflage not applied"; exit 1; }
+          test "$(grep -c 'slim38: hidden -> stay -ESRCH' block/ioprio.c)" -eq 4 \
+            || { echo "::error::expected 4 insertion points"; exit 1; }
+          grep -n 'slim38_task_hidden(p)\|slim38_pgrp_hidden(pgrp)' block/ioprio.c
+
+      - name: Normalize stat + getdents inodes for /data/local subtree (slim52)
+        working-directory: kernel
+        env:
+          SPOOF_LOCAL_INO: ${{ inputs.local_spoof_ino }}
+          SPOOF_TMP_INO: ${{ inputs.local_tmp_spoof_ino }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim52 /data/local ino stat + getdents =="
+          ST="fs/stat.c"
+          RT="fs/readdir.c"
+          test -f "$ST" || { echo "::error::fs/stat.c not found"; exit 1; }
+          test -f "$RT" || { echo "::error::fs/readdir.c not found"; exit 1; }
+          python3 - "$ST" "$RT" <<'SLIM52INO_EOF'
+          import os, sys
+          st_path, rt_path = sys.argv[1], sys.argv[2]
+          lino = os.environ.get('SPOOF_LOCAL_INO', '').strip()
+          tino = os.environ.get('SPOOF_TMP_INO', '').strip()
+          for v in (lino, tino):
+              if not v.isdigit() or int(v) <= 0:
+                  sys.exit('::error::spoof ino inputs must be positive decimals, got local=%r tmp=%r' % (lino, tino))
+          if lino == tino:
+              sys.exit('::error::local_spoof_ino must differ from local_tmp_spoof_ino (parent/child same inode = new contradiction)')
+
+          st = open(st_path, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim52_spoof_stat_ino' in st:
+              print('fs/stat.c: slim52 ino normalization already present - skipping')
+          else:
+              helper = (
+                  '#include <linux/dcache.h> /* slim52: d_path decl (idempotent) */\n'
+                  '#include <linux/string.h> /* slim52: strcmp decl (idempotent) */\n'
+                  '\n'
+                  '/* slim52: stat-ino normalization (supersedes the slim50 vfs_statx\n'
+                  ' * hook). Field leak chain: the detector reads real f2fs inodes for\n'
+                  ' * /data/local (stat says 1893309, readdir d_ino says 1893375) and\n'
+                  ' * compares against the stock layout; the slim50 hook only covered\n'
+                  ' * the path-based vfs_statx sink, so fd views (open(O_PATH)+fstat\n'
+                  ' * via vfs_statx_fd) and readdir still leaked raw values, leaving\n'
+                  ' * mutually inconsistent views. vfs_getattr() is the single\n'
+                  ' * security-gated funnel for stat/statx/newfstatat AND fstat, so\n'
+                  ' * one hook keeps every stat view consistent. Two-entry mapping\n'
+                  ' * keeps parent and child distinct. Equal per-call tax keeps the\n'
+                  ' * statx:newfstatat timing symmetry (slim45/46) intact. */\n'
+                  'static void slim52_spoof_stat_ino(struct kstat *stat, const struct path *path)\n'
+                  '{\n'
+                  '\tchar buf[128];\n'
+                  '\tchar *p = d_path(path, buf, sizeof(buf));\n'
+                  '\tif (!IS_ERR(p)) {\n'
+                  '\t\tif (strcmp(p, "/data/local") == 0)\n'
+                  '\t\t\tstat->ino = @@LOCAL@@UL;\n'
+                  '\t\telse if (strcmp(p, "/data/local/tmp") == 0)\n'
+                  '\t\t\tstat->ino = @@TMP@@UL;\n'
+                  '\t}\n'
+                  '}\n'
+                  '\n'
+              ).replace('@@LOCAL@@', lino).replace('@@TMP@@', tino)
+
+              sig = 'int vfs_getattr(const struct path *path, struct kstat *stat,\n'
+              if st.count(sig) != 1:
+                  sys.exit('::error::anchor1 (vfs_getattr signature) hits=%d - NOT applied' % st.count(sig))
+              st = st.replace(sig, helper + sig, 1)
+
+              body = ('\tretval = security_inode_getattr(path);\n'
+                      '\tif (retval)\n'
+                      '\t\treturn retval;\n'
+                      '\treturn vfs_getattr_nosec(path, stat, request_mask, query_flags);\n')
+              if st.count(body) != 1:
+                  sys.exit('::error::anchor2 (vfs_getattr body) hits=%d - NOT applied' % st.count(body))
+              st = st.replace(body,
+                  '\tretval = security_inode_getattr(path);\n'
+                  '\tif (retval)\n'
+                  '\t\treturn retval;\n'
+                  '\tretval = vfs_getattr_nosec(path, stat, request_mask, query_flags);\n'
+                  '\tif (!retval)\n'
+                  '\t\tslim52_spoof_stat_ino(stat, path);\n'
+                  '\treturn retval;\n', 1)
+              open(st_path, 'w', encoding='utf-8', errors='surrogateescape').write(st)
+              print('fs/stat.c: slim52 ino normalization applied (local=%s tmp=%s)' % (lino, tino))
+
+          rt = open(rt_path, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim52_dents_actor' in rt:
+              print('fs/readdir.c: slim52 d_ino normalization already present - skipping')
+          else:
+              helper = (
+                  '#include <linux/dcache.h> /* slim52: d_path decl (idempotent) */\n'
+                  '\n'
+                  '/* slim52: getdents d_ino normalization - the detector also reads\n'
+                  ' * inodes via readdir (d_ino), a channel the stat funnel cannot\n'
+                  ' * reach: the real /data/local ino (1893375) leaked through\n'
+                  ' * getdents while the stat view already reported the spoof. Wrap\n'
+                  ' * the dir_context actor for the two mapped directories so d_ino\n'
+                  ' * matches what stat() reports for the same path; getdents,\n'
+                  ' * getdents64, compat and single-entry variants all funnel through\n'
+                  ' * iterate_dir, so one wrapper covers every enumeration view. */\n'
+                  'struct slim52_dents_wrap {\n'
+                  '\tstruct dir_context ctx;\n'
+                  '\tstruct dir_context *orig;\n'
+                  '\tint kind; /* 0 none, 1 = /data, 2 = /data/local */\n'
+                  '};\n'
+                  '\n'
+                  'static int slim52_dents_actor(struct dir_context *ctx, const char *name,\n'
+                  '\t\t\t\t      int namlen, loff_t offset, u64 ino,\n'
+                  '\t\t\t\t      unsigned int d_type)\n'
+                  '{\n'
+                  '\tstruct slim52_dents_wrap *w =\n'
+                  '\t\tcontainer_of(ctx, struct slim52_dents_wrap, ctx);\n'
+                  '\tif (w->kind == 1) {\n'
+                  '\t\tif (namlen == 5 && !memcmp(name, "local", 5))\n'
+                  '\t\t\tino = @@LOCAL@@UL;\n'
+                  '\t} else if (w->kind == 2) {\n'
+                  '\t\tif (namlen == 3 && !memcmp(name, "tmp", 3))\n'
+                  '\t\t\tino = @@TMP@@UL;\n'
+                  '\t\telse if (namlen == 1 && name[0] == \'.\')\n'
+                  '\t\t\tino = @@LOCAL@@UL;\n'
+                  '\t}\n'
+                  '\treturn w->orig->actor(w->orig, name, namlen, offset, ino, d_type);\n'
+                  '}\n'
+                  '\n'
+                  'static struct dir_context *slim52_maybe_wrap_dents(struct file *file,\n'
+                  '\t\t\t\t\t\t   struct dir_context *ctx,\n'
+                  '\t\t\t\t\t\t   struct slim52_dents_wrap *w)\n'
+                  '{\n'
+                  '\tchar buf[48];\n'
+                  '\tchar *p;\n'
+                  '\tw->orig = ctx;\n'
+                  '\tw->kind = 0;\n'
+                  '\tw->ctx.actor = slim52_dents_actor;\n'
+                  '\tw->ctx.pos = ctx->pos;\n'
+                  '\tp = d_path(&file->f_path, buf, sizeof(buf));\n'
+                  '\tif (IS_ERR(p))\n'
+                  '\t\treturn ctx;\n'
+                  '\tif (strcmp(p, "/data") == 0)\n'
+                  '\t\tw->kind = 1;\n'
+                  '\telse if (strcmp(p, "/data/local") == 0)\n'
+                  '\t\tw->kind = 2;\n'
+                  '\telse\n'
+                  '\t\treturn ctx;\n'
+                  '\treturn &w->ctx;\n'
+                  '}\n'
+                  '\n'
+              ).replace('@@LOCAL@@', lino).replace('@@TMP@@', tino)
+
+              sig = 'int iterate_dir(struct file *file, struct dir_context *ctx)\n'
+              if rt.count(sig) != 1:
+                  sys.exit('::error::anchor3 (iterate_dir signature) hits=%d - NOT applied' % rt.count(sig))
+              rt = rt.replace(sig, helper + sig, 1)
+
+              head = ('\tstruct inode *inode = file_inode(file);\n'
+                      '\tbool shared = false;\n'
+                      '\tint res = -ENOTDIR;\n'
+                      '\tif (file->f_op->iterate_shared)\n')
+              if rt.count(head) != 1:
+                  sys.exit('::error::anchor4 (iterate_dir head) hits=%d - NOT applied' % rt.count(head))
+              rt = rt.replace(head,
+                  '\tstruct inode *inode = file_inode(file);\n'
+                  '\tbool shared = false;\n'
+                  '\tint res = -ENOTDIR;\n'
+                  '\tstruct dir_context *slim52_orig_ctx = ctx;\n'
+                  '\tstruct slim52_dents_wrap slim52_w;\n'
+                  '\n'
+                  '\t/* slim52: normalize d_ino for the mapped /data/local subtree */\n'
+                  '\tctx = slim52_maybe_wrap_dents(file, ctx, &slim52_w);\n'
+                  '\tif (file->f_op->iterate_shared)\n', 1)
+
+              tail = '\t\tfile->f_pos = ctx->pos;\n'
+              if rt.count(tail) != 1:
+                  sys.exit('::error::anchor5 (f_pos sync) hits=%d - NOT applied' % rt.count(tail))
+              rt = rt.replace(tail,
+                  '\t\tfile->f_pos = ctx->pos;\n'
+                  '\t\tslim52_orig_ctx->pos = ctx->pos;\n', 1)
+              open(rt_path, 'w', encoding='utf-8', errors='surrogateescape').write(rt)
+              print('fs/readdir.c: slim52 d_ino normalization applied (local=%s tmp=%s)' % (lino, tino))
+          SLIM52INO_EOF
+          grep -q 'slim52_spoof_stat_ino' "$ST" || { echo "::error::slim52 stat.c patch failed"; exit 1; }
+          grep -q 'slim52_dents_actor' "$RT" || { echo "::error::slim52 readdir.c patch failed"; exit 1; }
+          echo "-- slim52: /data/local{,/tmp} ino now consistent across stat/fstat/getdents views"
+      - name: Normalize /data/adb path answer to stock ENOENT for non-root (slim53)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim53 /data/adb stock root ENOENT+43ns =="
+          NI="fs/namei.c"
+          OP="fs/open.c"
+          test -f "$NI" || { echo "::error::fs/namei.c not found"; exit 1; }
+          test -f "$OP" || { echo "::error::fs/open.c not found"; exit 1; }
+          python3 - "$NI" "$OP" <<'SLIM53ADB_EOF'
+          import sys
+          ni_path, op_path = sys.argv[1], sys.argv[2]
+
+          helper = (
+              '#include <linux/cred.h> /* slim53: current_uid decl (idempotent) */\n'
+              '#include <linux/string.h> /* slim53: memcmp decl (idempotent) */\n'
+              '\n'
+              '/* slim53: /data/adb existence normalization - susfs sus_path only\n'
+              ' * hides CHILDREN of a listed path (field-measured: /data/adb/ksu\n'
+              ' * answers ENOENT at 49ns, indistinguishable from a true miss at\n'
+              ' * 43ns), while the listed path itself still answers EACCES at\n'
+              ' * ~222ns to unprivileged callers; stock answers ENOENT (~43ns)\n'
+              ' * because /data/adb does not exist. Both the errno (EACCES !=\n'
+              ' * ENOENT) and the 5x timing gap are flaggable without root.\n'
+              ' * Normalize at the resolution entry: answer -ENOENT immediately\n'
+              ' * for the /data/adb subtree so errno AND timing match the stock\n'
+              ' * "missing" shape. Root (uid 0) is untouched. */\n'
+              'static bool slim53_is_adb_path(const char *name)\n'
+              '{\n'
+              '\tif (current_uid().val != 0 && name &&\n'
+              '\t    name[0] == \'/\' &&\n'
+              '\t    !memcmp(name, "/data/adb", 9) &&\n'
+              '\t    (name[9] == \'\\0\' || name[9] == \'/\'))\n'
+              '\t\treturn true;\n'
+              '\treturn false;\n'
+              '}\n'
+              '\n'
+          )
+
+          s = open(ni_path, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim53_is_adb_path' in s:
+              print('fs/namei.c: slim53 adb-path normalization already present - skipping')
+          else:
+              sig = 'int filename_lookup(int dfd, struct filename *name, unsigned flags,\n'
+              if s.count(sig) != 1:
+                  sys.exit('::error::anchor1 (filename_lookup signature) hits=%d - NOT applied' % s.count(sig))
+              s = s.replace(sig, helper + sig, 1)
+
+              body = ('\tint retval;\n'
+                      '\tstruct nameidata nd;\n'
+                      '\tif (IS_ERR(name))\n'
+                      '\t\treturn PTR_ERR(name);\n')
+              if s.count(body) != 1:
+                  sys.exit('::error::anchor2 (filename_lookup head) hits=%d - NOT applied' % s.count(body))
+              s = s.replace(body,
+                  '\tint retval;\n'
+                  '\tstruct nameidata nd;\n'
+                  '\tif (IS_ERR(name))\n'
+                  '\t\treturn PTR_ERR(name);\n'
+                  '\tif (slim53_is_adb_path(name->name)) {\n'
+                  '\t\tputname(name);\n'
+                  '\t\treturn -ENOENT;\n'
+                  '\t}\n', 1)
+              open(ni_path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+              print('fs/namei.c: slim53 adb-path normalization applied')
+
+          s = open(op_path, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim53_is_adb_path' in s:
+              print('fs/open.c: slim53 adb-path normalization already present - skipping')
+          else:
+              sig = 'long do_sys_open(int dfd, const char __user *filename, int flags, umode_t mode)\n'
+              if s.count(sig) != 1:
+                  sys.exit('::error::anchor3 (do_sys_open signature) hits=%d - NOT applied' % s.count(sig))
+              s = s.replace(sig, helper + sig, 1)
+
+              body = '\ttmp = getname(filename);\n\tif (IS_ERR(tmp))\n\t\treturn PTR_ERR(tmp);\n'
+              if s.count(body) != 1:
+                  sys.exit('::error::anchor4 (do_sys_open getname) hits=%d - NOT applied' % s.count(body))
+              s = s.replace(body,
+                  '\ttmp = getname(filename);\n'
+                  '\tif (IS_ERR(tmp))\n'
+                  '\t\treturn PTR_ERR(tmp);\n'
+                  '\tif (slim53_is_adb_path(tmp->name)) {\n'
+                  '\t\tputname(tmp);\n'
+                  '\t\treturn -ENOENT;\n'
+                  '\t}\n', 1)
+              open(op_path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+              print('fs/open.c: slim53 adb-path normalization applied')
+          SLIM53ADB_EOF
+          grep -q 'slim53_is_adb_path' "$NI" || { echo "::error::slim53 namei.c patch failed"; exit 1; }
+          grep -q 'slim53_is_adb_path' "$OP" || { echo "::error::slim53 open.c patch failed"; exit 1; }
+          echo "-- slim53: /data/adb{,/*} answers stock ENOENT for non-root (stat/open/access)"
+      - name: Hide view-mask sysctl nodes from non-root (slim51)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim51 /proc/sys/kernel stock root detected =="
+          PT="fs/proc/proc_sysctl.c"
+          test -f "$PT" || { echo "::error::fs/proc/proc_sysctl.c not found"; exit 1; }
+          python3 - "$PT" <<'SLIM51SYSCTL_EOF'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim51_node_hidden' in s:
+              print('slim51 sysctl hiding already present - skipping')
+              sys.exit(0)
+
+          helper = (
+              '#include <linux/string.h> /* slim51: memcmp decl (idempotent) */\n'
+              '\n'
+              '/* slim51: hide the view-mask sysctl nodes from non-root readers.\n'
+              ' * /proc/sys/kernel is world-traversable and the stock kernel has\n'
+              ' * no "proc_view_mask"/"proc_view_uid_mask" entries, so a plain\n'
+              ' * readdir (no root needed) fingerprints the runtime as non-stock.\n'
+              ' * Hidden entries are skipped in readdir and answer -ENOENT to\n'
+              ' * lookup (identical semantics to a nonexistent node on stock).\n'
+              ' * Root keeps full access - read/write/ablation unchanged. */\n'
+              'static bool slim51_privileged(void)\n'
+              '{\n'
+              '\treturn current_uid().val == 0 || capable(CAP_SYS_ADMIN);\n'
+              '}\n'
+              '\n'
+              'static bool slim51_node_hidden(const char *name, size_t len)\n'
+              '{\n'
+              '\tif (len == sizeof("proc_view_mask") - 1 &&\n'
+              '\t    !memcmp(name, "proc_view_mask", len))\n'
+              '\t\treturn true;\n'
+              '\tif (len == sizeof("proc_view_uid_mask") - 1 &&\n'
+              '\t    !memcmp(name, "proc_view_uid_mask", len))\n'
+              '\t\treturn true;\n'
+              '\treturn false;\n'
+              '}\n'
+              '\n'
+          )
+
+          fn_anchor = "static struct dentry *proc_sys_lookup(struct inode *dir, struct dentry *dentry,\n"
+          if s.count(fn_anchor) != 1:
+              sys.exit('::error::anchor1 (proc_sys_lookup signature) hits=%d - NOT applied' % s.count(fn_anchor))
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+
+          lk_anchor = ('\tif (IS_ERR(head))\n'
+                       '\t\treturn ERR_CAST(head);\n'
+                       '\n'
+                       '\tctl_dir = container_of(head, struct ctl_dir, header);\n'
+                       '\n'
+                       '\tp = lookup_entry(&h, ctl_dir, name->name, name->len);\n')
+          if s.count(lk_anchor) != 1:
+              sys.exit('::error::anchor2 (lookup entry walk) hits=%d - NOT applied' % s.count(lk_anchor))
+          s = s.replace(lk_anchor,
+              '\tif (IS_ERR(head))\n'
+              '\t\treturn ERR_CAST(head);\n'
+              '\n'
+              '\t/* slim51: a non-root probe by name gets the same answer as for a\n'
+              '\t * node that does not exist on stock (-ENOENT). */\n'
+              '\tif (slim51_node_hidden(name->name, name->len) && !slim51_privileged())\n'
+              '\t\tgoto out;\n'
+              '\n'
+              '\tctl_dir = container_of(head, struct ctl_dir, header);\n'
+              '\n'
+              '\tp = lookup_entry(&h, ctl_dir, name->name, name->len);\n', 1)
+
+          sc_anchor = '\tif ((*pos)++ < ctx->pos)\n\t\treturn true;\n'
+          if s.count(sc_anchor) != 1:
+              sys.exit('::error::anchor3 (scan pos check) hits=%d - NOT applied' % s.count(sc_anchor))
+          s = s.replace(sc_anchor,
+              '\tif ((*pos)++ < ctx->pos)\n'
+              '\t\treturn true;\n'
+              '\n'
+              '\t/* slim51: non-root readers never see the hidden nodes - the\n'
+              '\t * directory listing stays byte-identical to stock. */\n'
+              '\tif (slim51_node_hidden(table->procname, strlen(table->procname)) &&\n'
+              '\t    !slim51_privileged())\n'
+              '\t\treturn true;\n', 1)
+
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('fs/proc/proc_sysctl.c: slim51 sysctl node hiding applied')
+          SLIM51SYSCTL_EOF
+          grep -q 'slim51_node_hidden' "$PT" || { echo "::error::slim51 sysctl hiding patch failed"; exit 1; }
+          echo "-- slim51: view-mask sysctl nodes invisible to non-root (readdir + lookup)"
+
+      - name: Register uid view-mask sysctl + getpriority mask (slim46)
+        working-directory: kernel
+        env:
+          UID_MASK_UIDS: ${{ inputs.uid_mask_uids || '' }}
+        run: |
+          set -euo pipefail
+
+          echo "== slim44/45 uid getpriority(PRIO_USER) uid -ESRCH =="
+          python3 - <<'PYEOF'
+          import os, re, sys
+          uids = os.environ.get('UID_MASK_UIDS', '').strip()
+          if uids and not re.fullmatch(r'\d{5}(,\d{5})*', uids):
+              sys.exit('::error::uid_mask_uids must be comma-separated 5-digit app uids, e.g. 10360,10361')
+          if uids:
+              for v in uids.split(','):
+                  if not (10000 <= int(v) <= 19999):
+                      sys.exit('::error::uid %s out of app range 10000-19999' % v)
+
+          p = 'kernel/sys.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim46_uid_masked' not in s:
+              helper = (
+                  "/* slim46: app-uid view mask (5.4 backport of the \"hidden UID\"\n"
+                  " * concept, semantics aligned with Anatdx/hma-uidfake). A detector\n"
+                  " * enumerates uids 10000..19999 with getpriority(PRIO_USER, uid)\n"
+                  " * and cross-checks PackageManager: a live uid with no visible\n"
+                  " * package is evidence of an app-hiding list. Answer the exact\n"
+                  " * semantics a truly nonexistent uid produces: -ESRCH (the same\n"
+                  " * exit find_user() == NULL takes). Runtime toggle:\n"
+                  " * /proc/sys/kernel/proc_view_uid_mask (empty = off). Reader\n"
+                  " * classes match the other view filters (uid>=10000 or shell). */\n"
+                  "bool slim46_uid_masked(int who); /* slim46: prototype, shared with block/ioprio.c */\n"
+                  "char slim46_uid_mask_list[4096] = \"@@UIDS@@\";\n"
+                  "\n"
+                  "bool slim46_uid_masked(int who)\n"
+                  "{\n"
+                  "\tu32 uid = current_uid().val;\n"
+                  "\tconst char *p = slim46_uid_mask_list;\n"
+                  "\tconst char *end = slim46_uid_mask_list + sizeof(slim46_uid_mask_list);\n"
+                  "\tlong v;\n"
+                  "\n"
+                  "\tif (!(uid >= 10000 || uid == 2000))\n"
+                  "\t\treturn false;\n"
+                  "\tif (who == 0)\n"
+                  "\t\twho = (int)uid;\n"
+                  "\tif (!who)\n"
+                  "\t\treturn false;\n"
+                  "\twhile (p < end && *p) {\n"
+                  "\t\tif (*p >= '0' && *p <= '9') {\n"
+                  "\t\t\tv = 0;\n"
+                  "\t\t\twhile (p < end && *p >= '0' && *p <= '9') {\n"
+                  "\t\t\t\tv = v * 10 + (*p - '0');\n"
+                  "\t\t\t\tp++;\n"
+                  "\t\t\t}\n"
+                  "\t\t\tif ((int)v == who)\n"
+                  "\t\t\t\treturn true;\n"
+                  "\t\t} else {\n"
+                  "\t\t\tp++;\n"
+                  "\t\t}\n"
+                  "\t}\n"
+                  "\treturn false;\n"
+                  "}\n"
+                  "\n"
+                  ).replace('@@UIDS@@', uids)
+              fn_anchor = "SYSCALL_DEFINE2(getpriority, int, which, int, who)\n"
+              n1 = s.count(fn_anchor)
+              if n1 != 1:
+                  sys.exit('::error::anchor1 (getpriority signature) hits=%d - NOT applied' % n1)
+              s = s.replace(fn_anchor, helper + fn_anchor, 1)
+
+              fn_off = s.find(fn_anchor)
+              window = s[fn_off:fn_off + 6000]
+              case_anchor = "\tcase PRIO_USER:\n"
+              n2 = window.count(case_anchor)
+              if n2 != 1:
+                  sys.exit('::error::anchor2 (PRIO_USER branch in getpriority) hits=%d - NOT applied' % n2)
+              locked = 'read_lock(&tasklist_lock)' in window
+              has_out = 'out_unlock:' in window
+              has_retval = 'retval' in window
+              if locked and not has_out:
+                  sys.exit('::error::getpriority holds tasklist_lock but has no out_unlock label - manual review needed')
+              if has_out and has_retval:
+                  body = (
+                      "\t\t/* slim46: masked uid answers -ESRCH (nonexistent-uid\n"
+                      "\t\t * semantics; same exit find_user(NULL) takes) */\n"
+                      "\t\tif (slim46_uid_masked(who)) {\n"
+                      "\t\t\tretval = -ESRCH;\n"
+                      "\t\t\tgoto out_unlock;\n"
+                      "\t\t}\n")
+                  print('getpriority exit=goto out_unlock (retval=-ESRCH)')
+              else:
+                  body = (
+                      "\t\t/* slim46: masked uid answers -ESRCH (nonexistent-uid semantics) */\n"
+                      "\t\tif (slim46_uid_masked(who))\n"
+                      "\t\t\treturn -ESRCH;\n")
+                  print('getpriority exit=return -ESRCH (no out_unlock/retval in window)')
+              s = s[:fn_off] + s[fn_off:].replace(case_anchor, case_anchor + body, 1)
+              open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+              print('kernel/sys.c: uid mask list (default="%s") + helper + PRIO_USER branch inserted' % uids)
+          else:
+              print('kernel/sys.c: slim46 helper already present - skipping')
+
+          p2 = 'kernel/sysctl.c'
+          s2 = open(p2, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim46_uid_mask_list' in s2:
+              print('kernel/sysctl.c: uid mask sysctl already present - skipping')
+          else:
+              extern_anchor = 'static struct ctl_table kern_table[] = {\n'
+              n3 = s2.count(extern_anchor)
+              if n3 != 1:
+                  sys.exit('::error::anchor3 (kern_table definition) hits=%d - NOT applied' % n3)
+              s2 = s2.replace(extern_anchor,
+                  'extern char slim46_uid_mask_list[4096]; /* slim46: defined in kernel/sys.c */\n'
+                  '\n'
+                  + extern_anchor, 1)
+              s2 = s2.replace(extern_anchor, extern_anchor +
+                  '\t{\n'
+                  '\t\t/* slim46: comma-separated app-uid list whose getpriority(PRIO_USER)\n'
+                  '\t\t * and ioprio_get(IOPRIO_WHO_USER) answer as if the uid were absent\n'
+                  '\t\t * (nonexistent-uid semantics) for app/shell readers. Empty = off. */\n'
+                  '\t\t.procname\t= "proc_view_uid_mask",\n'
+                  '\t\t.data\t\t= &slim46_uid_mask_list,\n'
+                  '\t\t.maxlen\t\t= sizeof(slim46_uid_mask_list),\n'
+                  '\t\t.mode\t\t= 0600,\n'
+                  '\t\t.proc_handler\t= proc_dostring,\n'
+                  '\t},\n', 1)
+              open(p2, 'w', encoding='utf-8', errors='surrogateescape').write(s2)
+              print('kernel/sysctl.c: proc_view_uid_mask registered (0600, proc_dostring)')
+          PYEOF
+          grep -q 'slim46_uid_masked' kernel/sys.c \
+            || { echo "::error::uid mask helper not applied to kernel/sys.c"; exit 1; }
+          grep -q 'proc_view_uid_mask' kernel/sysctl.c \
+            || { echo "::error::uid mask sysctl not registered"; exit 1; }
+          grep -n -A2 'slim46_uid_masked(who)' kernel/sys.c | head -12
+
+      - name: Mask uid from ioprio_get WHO_USER probes (slim46)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim44/45 ioprio_get(IOPRIO_WHO_USER, uid) -ESRCH uid =="
+
+          python3 - <<'PYEOF'
+          import re, sys
+          p = 'block/ioprio.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim46_uid_masked' in s:
+              print('ioprio uid mask already present - skipping')
+              sys.exit(0)
+          fn_anchor = 'SYSCALL_DEFINE2(ioprio_get, int, which, int, who)\n'
+          n1 = s.count(fn_anchor)
+          if n1 != 1:
+              sys.exit('::error::anchor1 (ioprio_get signature) hits=%d - NOT applied' % n1)
+          s = s.replace(fn_anchor,
+              "\nextern bool slim46_uid_masked(int who); /* slim46: defined in kernel/sys.c */\n"
+              + fn_anchor, 1)
+          fn_off = s.find(fn_anchor)
+          window = s[fn_off:fn_off + 6000]
+          case_anchor = "\tcase IOPRIO_WHO_USER:\n"
+          rel = s[fn_off:].find(case_anchor)
+          if rel == -1:
+              sys.exit('::error::anchor2 (IOPRIO_WHO_USER branch) not found after ioprio_get')
+          case_off = fn_off + rel
+          if window.count(case_anchor) != 1:
+              sys.exit('::error::anchor2 (IOPRIO_WHO_USER branch in ioprio_get) hits=%d - NOT applied' % window.count(case_anchor))
+          m = re.search(r'int (ret|retval) = -ESRCH;', window)
+          if not m:
+              sys.exit('::error::cannot find return variable (int ret/retval = -ESRCH) in ioprio_get window')
+          var = m.group(1)
+          mi = re.search(r'([ \t]*)\S', s[case_off + len(case_anchor):case_off + len(case_anchor) + 200])
+          if not mi:
+              sys.exit('::error::cannot determine indent of first statement in WHO_USER branch')
+          indent = mi.group(1)
+          insert = (
+              indent + '/* slim46: masked uid answers -ESRCH (native dead-uid semantics:\n'
+              + indent + ' * ret stays -ESRCH when find_user() fails; must match exactly) */\n'
+              + indent + 'if (slim46_uid_masked(who)) {\n'
+              + indent + '\t' + var + ' = -ESRCH;\n'
+              + indent + '\tbreak;\n'
+              + indent + '}\n'
+          )
+          pos = case_off + len(case_anchor)
+          s = s[:pos] + insert + s[pos:]
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('ioprio_get WHO_USER uid mask inserted at branch head (%s=-ESRCH, break; marker slim46_uid_masked)' % var)
+          PYEOF
+          grep -q 'slim46_uid_masked(who)' block/ioprio.c \
+            || { echo "::error::ioprio uid mask not applied"; exit 1; }
+          grep -n -A3 'slim46_uid_masked(who)' block/ioprio.c
+
+      - name: Hide root daemon processes from unprivileged readers (slim25)
+        if: inputs.hide_procs == 'true'
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== slim25 app/shell ksud root =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'fs/proc/base.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'ksu_hide_proc_from' in s:
+              print('proc hide already present - skipping')
+              sys.exit(0)
+
+          helper = (
+              '#include <linux/cred.h>\n'
+              '\n'
+              '/* slim25: hide root-daemon processes from unprivileged readers. */\n'
+              'static bool ksu_hide_proc_from(struct task_struct *task)\n'
+              '{\n'
+              '\tstatic const char * const hidden[] = {\n'
+              '\t\t"ksud", "ksu", "susfsd", "kernelsu", "su", "magiskd", "apd",\n'
+              '\t};\n'
+              '\tu32 uid = current_uid().val;\n'
+              '\tint i;\n'
+              '\n'
+              '\tif (!(uid >= 10000 || uid == 2000))\n'
+              '\t\treturn false;\n'
+              '\tfor (i = 0; i < ARRAY_SIZE(hidden); i++) {\n'
+              '\t\tif (!strcmp(task->comm, hidden[i]))\n'
+              '\t\t\treturn true;\n'
+              '\t}\n'
+              '\treturn false;\n'
+              '}\n'
+              '\n')
+
+          lookup_anchor = ('\tif (!task)\n'
+                           '\t\tgoto out;\n'
+                           '\n'
+                           '\tresult = proc_pid_instantiate(dentry, task, NULL);\n')
+          lookup_new = ('\tif (!task)\n'
+                        '\t\tgoto out;\n'
+                        '\n'
+                        '\tif (ksu_hide_proc_from(task)) {\n'
+                        '\t\tput_task_struct(task);\n'
+                        '\t\tgoto out;\n'
+                        '\t}\n'
+                        '\n'
+                        '\tresult = proc_pid_instantiate(dentry, task, NULL);\n')
+          readdir_anchor = ('\t\tif (!has_pid_permissions(ns, iter.task, HIDEPID_INVISIBLE))\n'
+                            '\t\t\tcontinue;\n')
+          readdir_new = (readdir_anchor +
+                         '\t\tif (ksu_hide_proc_from(iter.task))\n'
+                         '\t\t\tcontinue;\n')
+          fn_anchor = ('struct dentry *proc_pid_lookup(struct dentry *dentry, unsigned int flags)\n'
+                       '{\n')
+
+          for name, a in (('lookup signature', fn_anchor), ('lookup body', lookup_anchor),
+                          ('readdir body', readdir_anchor)):
+              if s.count(a) != 1:
+                  sys.exit('::error::%s anchor hits=%d (expected 1) - proc hide NOT applied'
+                           % (name, s.count(a)))
+
+          s = s.replace(lookup_anchor, lookup_new, 1)
+          s = s.replace(readdir_anchor, readdir_new, 1)
+          s = s.replace(fn_anchor, helper + fn_anchor, 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('proc hide installed; helper sites=%d' % s.count('ksu_hide_proc_from'))
+          PYEOF
+          test "$(grep -c 'ksu_hide_proc_from' fs/proc/base.c)" = "3" \
+            || { echo "::error::proc hide verification failed (expected 3 sites)"; exit 1; }
+          grep -q '"ksud", "ksu", "susfsd"' fs/proc/base.c \
+            || { echo "::error::proc hide name list missing"; exit 1; }
+          grep -n -A3 'ksu_hide_proc_from(iter.task)' fs/proc/base.c
+          grep -n -A4 'ksu_hide_proc_from(task)' fs/proc/base.c
+          echo "-- proc: app/shell cannot enumerate or open ksud/susfsd/magiskd pids"
+
+      - name: Gate su stat/faccessat spoofing by allowlisted uid (slim13)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== slim13 stat/faccessat su uid =="
+          python3 - <<'PYEOF'
+          import re, sys
+          p = 'drivers/kernelsu/feature/sucompat.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          guard = (
+              '    // 【slim13】uid gate: su presence spoofing only for allowlisted uids\n'
+              '    // unauthorized callers (e.g. detectors) get the real stock answer (ENOENT)\n'
+              '    if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))\n'
+              '        return 0;\n\n')
+          n = 0
+          for name in ('ksu_handle_faccessat', 'ksu_handle_stat'):
+              pat = re.compile(r'(    pr_info\("%s: su->sh!\\n"\);\n)' % name)
+              if not pat.search(s):
+                  sys.exit('::error::anchor not found for %s' % name)
+              s, k = pat.subn(lambda m: guard + m.group(1), s)
+              n += k
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('uid gate inserted before %d rewrite sites' % n)
+          PYEOF
+          grep -n -B2 "su->sh" drivers/kernelsu/feature/sucompat.c
+          grep -c "__ksu_is_allow_uid_for_current" drivers/kernelsu/feature/sucompat.c
+
+      - name: Port AVC spoof feature from main branch (slim14)
+        shell: bash
+        run: |
+          echo "== slim16/slim20: AVC spoof DISABLED ==" 
+          echo "slim16 2026-11-26 avc_audit_post_callback kernelsu detected AUDITPATCH AVC spoof "
+          echo "slim20 AUDITPATCH audit rewrite "
+          echo " KSU/SUSFS AVC denied scontext/tcontext audit "
+
+      - name: Obfuscate KSU/SUSFS kernel symbols (kallsyms anti-probe, slim10)
+        working-directory: kernel
+        if: inputs.obfuscate_symbols == 'true'
+        run: |
+          set -euo pipefail
+          echo "== kallsyms ksu_/susfs_ =="
+          python3 - <<'PYEOF'
+          import re, os, sys
+          pat_ksu = re.compile(r'ksu_')
+          pat_susfs = re.compile(r'susfs_')
+          pat_bakasu = re.compile(r'bakasu_')
+          pat_fake = re.compile(r'fake_status')
+          pat_slim = re.compile(r'\bslim(2[5-9]|3[0-9]|4[0-9][a-z]?|5[0-9])_')
+          pat_rsl = re.compile(r'\brsl(2[5-9]|3[0-9]|4[0-9][a-z]?|5[0-5])_')
+          inc_pat = re.compile(r'(#\s*include\s*")([^"]+)(")')
+          def _fix_inc(m):
+              return m.group(1) + pat_susfs.sub('rsy_', pat_ksu.sub('rsx_', m.group(2))) + m.group(3)
+
+          def tokenize(s):
+              """C / / """
+              out, lits = [], []
+              i, n = 0, len(s)
+              CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
+              st = CODE
+              buf_start = 0
+              while i < n:
+                  c = s[i]
+                  nxt = s[i+1] if i + 1 < n else ''
+                  if st == CODE:
+                      if c == '/' and nxt == '/':
+                          out.append(s[buf_start:i]); buf_start = i; st = LINE; i += 2
+                      elif c == '/' and nxt == '*':
+                          out.append(s[buf_start:i]); buf_start = i; st = BLOCK; i += 2
+                      elif c == '"':
+                          out.append(s[buf_start:i]); buf_start = i; st = STR; i += 1
+                      elif c == "'":
+                          out.append(s[buf_start:i]); buf_start = i; st = CHR; i += 1
+                      else:
+                          i += 1
+                  elif st == LINE:
+                      if c == '\\' and nxt == '\n':
+                          i += 2
+                      elif c == '\n':
+                          out.append('\x00%d\x00' % len(lits)); lits.append(s[buf_start:i])
+                          st = CODE; buf_start = i
+                      else:
+                          i += 1
+                  elif st == BLOCK:
+                      if c == '*' and nxt == '/':
+                          out.append('\x00%d\x00' % len(lits)); lits.append(s[buf_start:i+2])
+                          st = CODE; i += 2; buf_start = i
+                      else:
+                          i += 1
+                  elif st == STR:
+                      if c == '\\':
+                          i += 2
+                      elif c == '"':
+                          i += 1
+                          out.append('\x00%d\x00' % len(lits)); lits.append(s[buf_start:i])
+                          st = CODE; buf_start = i
+                      else:
+                          i += 1
+                  else:  # CHR
+                      if c == '\\':
+                          i += 2
+                      elif c == "'":
+                          i += 1
+                          out.append('\x00%d\x00' % len(lits)); lits.append(s[buf_start:i])
+                          st = CODE; buf_start = i
+                      else:
+                          i += 1
+              out.append(s[buf_start:])
+              return ''.join(out), lits
+
+          def protect_and_replace(s):
+              s2, lits = tokenize(s)
+              s2 = pat_ksu.sub('rsx_', s2)
+              s2 = pat_susfs.sub('rsy_', s2)
+              s2 = pat_bakasu.sub('rsz_', s2)
+              s2 = pat_fake.sub('rsv_status', s2)
+              s2 = pat_slim.sub(r'rsl\1_', s2)
+              for idx, l in enumerate(lits):
+                  s2 = s2.replace('\x00%d\x00' % idx, l)
+              return inc_pat.sub(_fix_inc, s2)
+
+          def strip_code(s):
+              """ """
+              out = []
+              i, n = 0, len(s)
+              CODE, LINE, BLOCK, STR, CHR = 0, 1, 2, 3, 4
+              st = CODE
+              while i < n:
+                  c = s[i]
+                  nxt = s[i+1] if i + 1 < n else ''
+                  if st == CODE:
+                      if c == '/' and nxt == '/': st = LINE; i += 2
+                      elif c == '/' and nxt == '*': st = BLOCK; i += 2
+                      elif c == '"': st = STR; i += 1
+                      elif c == "'": st = CHR; i += 1
+                      else: out.append(c); i += 1
+                  elif st == LINE:
+                      if c == '\\' and nxt == '\n': i += 2
+                      elif c == '\n': st = CODE; out.append('\n'); i += 1
+                      else: i += 1
+                  elif st == BLOCK:
+                      if c == '*' and nxt == '/': st = CODE; i += 2
+                      else: i += 1
+                  elif st == STR:
+                      if c == '\\': i += 2
+                      elif c == '"': st = CODE; i += 1
+                      else: i += 1
+                  else:
+                      if c == '\\': i += 2
+                      elif c == "'": st = CODE; i += 1
+                      else: i += 1
+              return ''.join(out)
+
+          is_csrc = lambda fn: fn.endswith(('.c', '.h', '.S'))
+          is_mk = lambda fn: (fn == 'Makefile' or fn.startswith('Makefile.')
+                              or fn == 'Kbuild' or fn.endswith('.mak'))
+          n_f = n_k = n_s = n_b = n_d = n_l = 0
+          renames = []
+          n_scanned = 0
+          for dirpath, _, files in os.walk('.'):
+              for fn in files:
+                  p = os.path.join(dirpath, fn)
+                  if not (is_csrc(fn) or is_mk(fn)):
+                      continue
+                  n_scanned += 1
+                  if n_scanned % 2000 == 0:
+                      print(f'  [1/5 rename] scanned {n_scanned} source files...', flush=True)
+                  s = open(p, encoding='utf-8', errors='surrogateescape').read()
+                  if ('ksu_' not in s and 'susfs_' not in s
+                          and 'bakasu_' not in s and 'fake_status' not in s
+                          and not pat_slim.search(s)
+                          and not (is_csrc(fn) and ('ksu_' in fn or 'susfs_' in fn))):
+                      continue
+                  if is_csrc(fn):
+                      s2 = protect_and_replace(s)
+                      a = s2.count('rsx_') - s.count('rsx_')
+                      b = s2.count('rsy_') - s.count('rsy_')
+                      c = s2.count('rsz_') - s.count('rsz_')
+                      d = s2.count('rsv_status') - s.count('rsv_status')
+                      e = len(pat_rsl.findall(s2)) - len(pat_rsl.findall(s))
+                      s = s2
+                  else:
+                      s, a = pat_ksu.subn('rsx_', s)
+                      s, b = pat_susfs.subn('rsy_', s)
+                      s, c = pat_bakasu.subn('rsz_', s)
+                      s, d = pat_fake.subn('rsv_status', s)
+                      s, e = pat_slim.subn(r'rsl\1_', s)
+                  if a or b or c or d or e:
+                      open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+                      n_f += 1; n_k += a; n_s += b; n_b += c; n_d += d; n_l += e
+                  if is_csrc(fn) and ('ksu_' in fn or 'susfs_' in fn):
+                      new_fn = pat_susfs.sub('rsy_', pat_ksu.sub('rsx_', fn))
+                      renames.append((p, os.path.join(dirpath, new_fn)))
+          for old, new in renames:
+              os.rename(old, new)
+          print(f'files modified: {n_f}, ksu_->rsx_: {n_k}, susfs_->rsy_: {n_s}, bakasu_->rsz_: {n_b}, fake_status->rsv_status: {n_d}, slim*->rsl_: {n_l}, files renamed: {len(renames)}')
+          for old, new in renames:
+              print('  renamed:', os.path.relpath(old, '.'), '->', os.path.relpath(new, '.'))
+          if n_k < 1000 or n_s < 50 or n_b < 1 or n_d < 5 or n_l < 3:
+              sys.exit('::error::rename count suspiciously low — driver layout changed?')
+
+          n_scanned = 0; n_cand = 0
+          for dirpath, _, files in os.walk('.'):
+              for fn in files:
+                  if not is_csrc(fn):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  s = open(p, encoding='utf-8', errors='surrogateescape').read()
+                  n_scanned += 1
+                  if n_scanned % 2000 == 0:
+                      print(f'  [2/5 residual] scanned {n_scanned} files, {n_cand} candidates...', flush=True)
+                  if ('ksu_' not in s and 'susfs_' not in s
+                          and 'bakasu_' not in s and 'fake_status' not in s
+                          and not pat_slim.search(s)):
+                      continue
+                  n_cand += 1
+                  rest = strip_code(s)
+                  m = (pat_ksu.search(rest) or pat_susfs.search(rest)
+                       or pat_bakasu.search(rest) or pat_fake.search(rest)
+                       or pat_slim.search(rest))
+                  if m:
+                      line_no = rest[:m.start()].count('\n') + 1
+                      line = rest.split('\n')[line_no - 1]
+                      sys.exit(f'::error::identifier remains at {p}:{line_no}: {line.strip()[:120]}')
+          n_scanned = 0
+          for dirpath, _, files in os.walk('.'):
+              for fn in files:
+                  if not is_mk(fn):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  s = open(p, encoding='utf-8', errors='surrogateescape').read()
+                  n_scanned += 1
+                  if n_scanned % 2000 == 0:
+                      print(f'  [3/5 mk-check] scanned {n_scanned} Makefile/Kbuild...', flush=True)
+                  if (pat_ksu.search(s) or pat_susfs.search(s)
+                          or pat_bakasu.search(s) or pat_fake.search(s)
+                          or pat_slim.search(s)):
+                      sys.exit(f'::error::identifier remains in {p}')
+          n_scanned = 0
+          for dirpath, _, files in os.walk('.'):
+              for fn in files:
+                  if not is_csrc(fn):
+                      continue
+                  p = os.path.join(dirpath, fn)
+                  s = open(p, encoding='utf-8', errors='surrogateescape').read()
+                  n_scanned += 1
+                  if n_scanned % 2000 == 0:
+                      print(f'  [4/5 include-check] scanned {n_scanned} files...', flush=True)
+                  if '#include' not in s:
+                      continue
+                  for m in inc_pat.finditer(s):
+                      rel = m.group(2)
+                      cand = os.path.join(dirpath, rel)
+                      if os.path.exists(cand):
+                          continue
+                      if 'ksu_' in rel or 'susfs_' in rel:
+                          sys.exit(f'::error::include target missing: {p} -> "{rel}"')
+
+          if find_res := os.popen('find . -name "*ksu_*" -o -name "*susfs_*"').read().strip():
+              print(find_res[:500])
+              sys.exit('::error::ksu_/susfs_ file names remain')
+          PYEOF
+          F=drivers/kernelsu/supercall/supercall.c
+          grep -q '\[ksu_driver\]' "$F" \
+            || { echo "::error::[ksu_driver] fd name was renamed — manager would fail detection"; exit 1; }
+          grep -q 'cmd_rsx_runner = ' drivers/kernelsu/Makefile \
+            && grep -q 'quiet_cmd_rsx_runner = ' drivers/kernelsu/Makefile \
+            && grep -q 'if_changed,rsx_runner' drivers/kernelsu/Makefile \
+            || { echo "::error::runner cmd variable mismatch after rename"; exit 1; }
+          echo "-- kernel symbols obfuscated: /proc/kallsyms no longer lists ksu_*/susfs_*"
+          echo "-- string literals preserved: manager ABI [ksu_driver] intact"
+
+      - name: Sanitize kallsyms symbol names (slim38, build-time substring sweep)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== slim38 kallsyms ksu→kxu susfs→suxfs =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'scripts/kallsyms.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+          if 'slim38_sanitize' in s:
+              sys.exit('::error::slim38: scripts/kallsyms.c already contains slim38_sanitize (double run?)')
+          a1 = 'static int read_symbol('
+          n1 = s.count(a1)
+          if n1 != 1:
+              sys.exit('::error::slim38 anchor1 (read_symbol def) hits=%d - NOT applied' % n1)
+          a2 = '\tstrcpy((char *)s->sym + 1, sym);\n\ts->sym[0] = stype;\n'
+          n2 = s.count(a2)
+          if n2 != 1:
+              sys.exit('::error::slim38 anchor2 (read_symbol call site) hits=%d - NOT applied' % n2)
+          helper = (
+              '/* slim38: build-time kallsyms name sanitize. Detectors grep /proc/kallsyms\n'
+              ' * for bare substrings: "ksu" matches legit chksum-style symbols, and\n'
+              ' * "susfs" can survive source-level renames. Rewrite in place, same length,\n'
+              ' * before the token-compression pipeline sees the name (compression stays\n'
+              ' * consistent). ksu becomes kxu, susfs becomes suxfs.\n'
+              ' * Note: special_symbols / special_prefixes / special_suffixes whitelists\n'
+              ' * (kallsyms_*, __crc_, __efistub_, _veneer...) contain neither substring;\n'
+              ' * ksu-prefixed and susfs-prefixed symbols were already renamed at source\n'
+              ' * level (slim10) - this is the final net for anything that slipped. */\n'
+              'static void slim38_sanitize(char *name)\n'
+              '{\n'
+              '\tchar *p;\n\n'
+              '\tfor (p = strstr(name, "ksu"); p; p = strstr(p + 3, "ksu"))\n'
+              '\t\tp[1] = \'x\';\n'
+              '\tfor (p = strstr(name, "susfs"); p; p = strstr(p + 5, "susfs"))\n'
+              '\t\tp[2] = \'x\';\n'
+              '}\n\n')
+          s = s.replace(a1, helper + a1, 1)
+          s = s.replace(a2, a2 + '\tslim38_sanitize((char *)s->sym + 1);\n', 1)
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('slim38: scripts/kallsyms.c patched (helper + call site)')
+          PYEOF
+          grep -q 'slim38_sanitize' scripts/kallsyms.c
+          test "$(grep -c 'slim38_sanitize' scripts/kallsyms.c)" -eq 2
+          gcc -O2 -Wall -o /tmp/kallsyms_slim38_check scripts/kallsyms.c
+          cat > /tmp/slim38_sanitize_test.c <<'CEOF'
+          static void slim38_sanitize(char *name)
+          {
+          	char *p;
+          	for (p = strstr(name, "ksu"); p; p = strstr(p + 3, "ksu"))
+          		p[1] = 'x';
+          	for (p = strstr(name, "susfs"); p; p = strstr(p + 5, "susfs"))
+          		p[2] = 'x';
+          }
+          int main(void)
+          {
+          	char a[] = "btrfs_chksum_update";    slim38_sanitize(a); assert(!strstr(a, "ksu"));   assert(!strcmp(a, "btrfs_chkxum_update"));
+          	char b[] = "susfs_foo";              slim38_sanitize(b); assert(!strstr(b, "susfs")); assert(!strcmp(b, "suxfs_foo"));
+          	char c[] = "ksu_bar";                slim38_sanitize(c); assert(!strstr(c, "ksu"));   assert(!strcmp(c, "kxu_bar"));
+          	char d[] = "x_ksu_a_ksu_b_susfs_c";  slim38_sanitize(d); assert(!strstr(d, "ksu"));   assert(!strstr(d, "susfs"));
+          	char e[] = "innocent_symbol";        slim38_sanitize(e); assert(!strcmp(e, "innocent_symbol"));
+          	puts("slim38 sanitize unit tests: OK");
+          	return 0;
+          }
+          CEOF
+          gcc -O2 -o /tmp/slim38_sanitize_test /tmp/slim38_sanitize_test.c && /tmp/slim38_sanitize_test
+          grep -n 'slim38_sanitize' scripts/kallsyms.c
+      - name: Integrate NoMount (setup.sh de maxsteeel)
+        id: nomount
+        if: inputs.nomount_enable == 'true'
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          echo "== Integrando NoMount (maxsteeel/nomount) =="
+          git diff --binary --ignore-submodules=all > "$RUNNER_TEMP/pre-nomount.patch"
+          git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/pre-nomount.untracked"
+          curl -fsSL --retry 3 "${{ env.NOMOUNT_SETUP_URL }}" -o /tmp/nomount-setup.sh
+          if [ -n "${{ env.NOMOUNT_REF }}" ]; then
+            sh /tmp/nomount-setup.sh "${{ env.NOMOUNT_REF }}"
+          else
+            sh /tmp/nomount-setup.sh
+          fi
+          echo "--- Comprobacion ---"
+          test -d NoMount/kernel/src || { echo "::error::No existe NoMount/kernel/src"; exit 1; }
+          test -f fs/nomount/Kconfig || { echo "::error::fs/nomount/Kconfig no existe (enlace roto)"; exit 1; }
+          grep -q 'nomount' fs/Makefile || { echo "::error::fs/Makefile sin la linea de NoMount"; exit 1; }
+          grep -q 'fs/nomount/Kconfig' fs/Kconfig || { echo "::error::fs/Kconfig sin el source de NoMount"; exit 1; }
+          echo "NoMount: $(git -C NoMount describe --tags --always 2>/dev/null) | enlace: $(readlink fs/nomount)"
+          echo "--- Simbolos de Kconfig de NoMount ---"
+          grep -hE '^(config|menuconfig)[[:space:]]|^[[:space:]]+depends on' fs/nomount/Kconfig | head -n 20
+
+      - name: Verify NoMount (revert if left incomplete)
+        id: nomount_check
+        if: inputs.nomount_enable == 'true'
+        working-directory: kernel
+        env:
+          NM_OUTCOME: ${{ steps.nomount.outcome }}
+        run: |
+          echo "Resultado de la integracion NoMount: $NM_OUTCOME"
+          echo "--- Cambios en el arbol ---"
+          git status --short | head -n 40
+          rej=$(find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print | head -n 50)
+          bad=0
+          [ "$NM_OUTCOME" = "success" ] || bad=1
+          if [ -n "$rej" ]; then bad=1; echo "--- Rechazos de parche (.rej/.orig) ---"; echo "$rej"; fi
+          if [ "$bad" = "1" ]; then
+            echo "::warning::NoMount no quedo integrado (resultado: $NM_OUTCOME)"
+            if [ "${{ env.NOMOUNT_REQUIRED }}" = "true" ]; then
+              echo "::error::NoMount es obligatorio (nomount_required=true)"
+              exit 1
+            fi
+            echo "Se revierte solo lo que hizo NoMount para compilar sin el (los parches anteriores no se tocan)"
+            git reset -q --hard HEAD
+            if [ -s "$RUNNER_TEMP/pre-nomount.patch" ]; then
+              git apply --whitespace=nowarn "$RUNNER_TEMP/pre-nomount.patch" \
+                || echo "::warning::no se pudo reaplicar el estado previo a NoMount"
+            fi
+            git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/post-nomount.untracked"
+            LC_ALL=C comm -13 "$RUNNER_TEMP/pre-nomount.untracked" "$RUNNER_TEMP/post-nomount.untracked" \
+              | while IFS= read -r f; do rm -rf -- "$f"; done
+            echo "NOMOUNT_APPLIED=false" >> "$GITHUB_ENV"
+          else
+            echo "NoMount integrado correctamente"
+            echo "NOMOUNT_APPLIED=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure Kernel (full SUSFS features)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
+          export LLVM=1 LLVM_IAS=1 \
+                 CLANG_TRIPLE=aarch64-linux-gnu- \
+                 CROSS_COMPILE=aarch64-linux-gnu- \
+                 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+
+          echo "== defconfig SUSFS =="
+          DEFCONFIG_PATH="./arch/arm64/configs/${{ env.DEFCONFIG_NAME }}"
+          test -f "$DEFCONFIG_PATH" || { echo "::error::defconfig not found at $DEFCONFIG_PATH"; exit 1; }
+          sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEFCONFIG_PATH"
+          grep -q '^CONFIG_MIHW=y' "$DEFCONFIG_PATH" \
+            || { echo "::error::defconfig sanitize failed (MIHW line)"; exit 1; }
+          for sym in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
+                     KSU_SUSFS_SUS_MAP; do
+            echo "CONFIG_${sym}=y" >> "$DEFCONFIG_PATH"
+          done
+          grep -q 'CONFIG_KSU_SUSFS_SUS_MAP=y' "$DEFCONFIG_PATH" \
+            || { echo "::error::defconfig SUSFS append failed"; exit 1; }
+
+          echo "== pstore ramoops /sys/fs/pstore/console-ramoops-* =="
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE; do
+            echo "CONFIG_${sym}=y" >> "$DEFCONFIG_PATH"
+          done
+
+          echo "== defconfig =="
+          make O=out ARCH=arm64 "${{ env.DEFCONFIG_NAME }}"
+
+          echo "== SukiSU-Ultra builtin SUSFS =="
+          scripts/config --file out/.config \
+            --enable  KSU \
+            --enable  KSU_SUSFS \
+            --enable  KSU_SUSFS_SUS_PATH \
+            --enable  KSU_SUSFS_SUS_MOUNT \
+            --enable  KSU_SUSFS_SUS_KSTAT \
+            --enable  KSU_SUSFS_SPOOF_UNAME \
+            --disable KSU_SUSFS_ENABLE_LOG \
+            --enable  KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+            --enable  KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+            --enable  KSU_SUSFS_OPEN_REDIRECT \
+            --enable  KSU_SUSFS_SUS_MAP \
+            --enable  PSTORE \
+            --enable  PSTORE_RAM \
+            --enable  PSTORE_CONSOLE \
+            --disable KSU_SUSFS_PRIORITY_UID_FILTER \
+            --disable KPM \
+            --disable KSU_DEBUG \
+            --enable  KALLSYMS_ALL \
+            --disable UAPI_HEADER_TEST \
+            --disable HEADERS_INSTALL \
+            --set-str LOCALVERSION ""
+
+          printf -- '--6-g59565037-ab63821773' > .scmversion
+          test "$(cat .scmversion)" = '--6-g59565037-ab63821773' \
+            || { echo "::error::.scmversion write failed"; exit 1; }
+          echo "-- .scmversion injected: KERNELRELEASE -> 5.4.302--6-g59565037-ab63821773"
+
+          scripts/config --file out/.config \
+            --enable KPROBES
+
+
+          if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then
+            scripts/config --file out/.config --enable SECURITY_DMESG_RESTRICT \
+              || { echo "::error::cannot enable SECURITY_DMESG_RESTRICT (symbol missing in this tree?)"; exit 1; }
+          fi
+
+          if [ "${NOMOUNT_APPLIED:-false}" = "true" ]; then
+            if grep -RqE '^config[[:space:]]+NOMOUNT$' --include='Kconfig*' fs drivers kernel init security 2>/dev/null; then
+              scripts/config --file out/.config --enable NOMOUNT
+              echo "-- NoMount: simbolo CONFIG_NOMOUNT activado"
+            else
+              echo "::warning::NOMOUNT_APPLIED=true pero no se encontro el simbolo Kconfig NOMOUNT"
+            fi
+          fi
+
+          make O=out ARCH=arm64 olddefconfig
+
+          echo "== SUSFS =="
+          for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
+                     KSU_SUSFS_SUS_MAP PSTORE PSTORE_RAM PSTORE_CONSOLE; do
+            grep -q "^CONFIG_${sym}=y" out/.config || { echo "::error::CONFIG_${sym} not enabled"; exit 1; }
+          done
+          grep -q '^CONFIG_IKCONFIG=y' out/.config \
+            || { echo "::error::CONFIG_IKCONFIG must stay on (slim12 keeps config.gz, sanitized)"; exit 1; }
+          grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config \
+            || { echo "::error::CONFIG_IKCONFIG_PROC must stay on (slim12 keeps config.gz, sanitized)"; exit 1; }
+          if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then
+            grep -q '^CONFIG_SECURITY_DMESG_RESTRICT=y' out/.config \
+              || { echo "::error::restrict_dmesg=true but CONFIG_SECURITY_DMESG_RESTRICT is not set"; exit 1; }
+            echo "-- dmesg_restrict ON: unprivileged readers (incl. shell/Shizuku) lose the ring buffer"
+          else
+            echo "-- dmesg_restrict left at defconfig value (restrict_dmesg=false)"
+          fi
+          echo "-- slim12: config.gz kept but will be sanitized; dmesg_restrict=$(if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then echo on; else echo off; fi)"
+          grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' out/.config \
+            && { echo "::error::CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER must stay off (vendor 5.4 susfs lacks kernel-side support)"; exit 1; } || true
+          if grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y' out/.config; then
+            echo "::error::CONFIG_KSU_SUSFS_ENABLE_LOG must stay off (its pr_info lines are a dmesg fingerprint)"
+            exit 1
+          fi
+          if [ "${{ inputs.boot_opt }}" = "true" ]; then
+            scripts/config --file out/.config \
+              --disable INIT_ON_ALLOC_DEFAULT_ON \
+              --disable INIT_ON_FREE_DEFAULT_ON \
+              --disable SCHEDSTATS \
+              --disable DEBUG_INFO \
+              --disable DEBUG_INFO_DWARF4
+          fi
+          if [ "${{ inputs.boot_opt }}" = "true" ]; then
+            ! grep -q '^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y' out/.config \
+              || { echo "::error::boot_opt requested but INIT_ON_ALLOC_DEFAULT_ON still on"; exit 1; }
+            echo "-- boot_opt active: INIT_ON_ALLOC/INIT_ON_FREE/SCHEDSTATS/DEBUG_INFO off"
+          fi
+          grep -q '^CONFIG_KPROBES=y' out/.config \
+            || { echo "::error::CONFIG_KPROBES not enabled - avc_spoof would silently fail"; exit 1; }
+          grep -q '^CONFIG_KPM=y' out/.config \
+            && { echo "::error::CONFIG_KPM should stay off"; exit 1; } || true
+
+          echo "--- NoMount ---"
+          grep -iE 'nomount' out/.config || echo "(sin simbolos NOMOUNT en .config; aplicado=${NOMOUNT_APPLIED:-no})"
+
+      - name: Fix undefined fake_state in SELinux hooks and selinuxfs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          python3 - <<'FAKE_STATE_EOF'
+          import sys
+
+          helper_fn = (
+              '/* Fallback when fake_state is not populated so NULL ->ss is never dereferenced. */\n'
+              'static inline struct selinux_state *ksu_fake_state(void)\n'
+              '{\n'
+              '\treturn fake_state.ss ? &fake_state : &selinux_state;\n'
+              '}\n'
+          )
+
+          def patch_file(path, define_global):
+              s = open(path, encoding='utf-8', errors='surrogateescape').read()
+              if 'static inline struct selinux_state *ksu_fake_state(void)' in s:
+                  print(f'{path}: already patched - skipping')
+                  return
+
+              s = s.replace('&fake_state', 'ksu_fake_state()')
+
+              extern_decl = 'extern struct selinux_state fake_state;'
+              def_decl = 'struct selinux_state fake_state;'
+
+              if define_global:
+                  if s.count(extern_decl) == 1:
+                      s = s.replace(extern_decl, def_decl + '\n\n' + helper_fn, 1)
+                  elif s.count(def_decl) == 1:
+                      s = s.replace(def_decl, def_decl + '\n\n' + helper_fn, 1)
+                  else:
+                      sys.exit(f'::error::{path}: fake_state declaration not found')
+              else:
+                  if s.count(def_decl) == 1 and s.count(extern_decl) == 0:
+                      s = s.replace(def_decl, extern_decl + '\n\n' + helper_fn, 1)
+                  elif s.count(extern_decl) == 1:
+                      s = s.replace(extern_decl, extern_decl + '\n\n' + helper_fn, 1)
+                  else:
+                      sys.exit(f'::error::{path}: fake_state declaration not found')
+
+              open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+              print(f'{path}: patched fake_state')
+
+          patch_file('security/selinux/hooks.c', define_global=True)
+          patch_file('security/selinux/selinuxfs.c', define_global=False)
+          FAKE_STATE_EOF
+          grep -rn "fake_state" security/selinux/hooks.c security/selinux/selinuxfs.c
+          
+          make O=out ARCH=arm64 olddefconfig
+
+          echo "== Verificando que la configuración SUSFS esté activa =="
+          for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
+                     KSU_SUSFS_SUS_MAP PSTORE PSTORE_RAM PSTORE_CONSOLE; do
+            grep -q "^CONFIG_${sym}=y" out/.config || { echo "::error::CONFIG_${sym} not enabled"; exit 1; }
+          done
+          grep -q '^CONFIG_IKCONFIG=y' out/.config \
+            || { echo "::error::CONFIG_IKCONFIG must stay on (slim12 keeps config.gz, sanitized)"; exit 1; }
+          grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config \
+            || { echo "::error::CONFIG_IKCONFIG_PROC must stay on (slim12 keeps config.gz, sanitized)"; exit 1; }
+          if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then
+            grep -q '^CONFIG_SECURITY_DMESG_RESTRICT=y' out/.config \
+              || { echo "::error::restrict_dmesg=true but CONFIG_SECURITY_DMESG_RESTRICT is not set"; exit 1; }
+            echo "-- dmesg_restrict ON: unprivileged readers (incl. shell/Shizuku) lose the ring buffer"
+          else
+            echo "-- dmesg_restrict left at defconfig value (restrict_dmesg=false)"
+          fi
+          echo "-- slim12: config.gz kept but will be sanitized; dmesg_restrict=$(if [ "${{ inputs.restrict_dmesg }}" = "true" ]; then echo on; else echo off; fi)"
+          grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y' out/.config \
+            && { echo "::error::CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER must stay off (vendor 5.4 susfs lacks kernel-side support)"; exit 1; } || true
+          if grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y' out/.config; then
+            echo "::error::CONFIG_KSU_SUSFS_ENABLE_LOG must stay off (its pr_info lines are a dmesg fingerprint)"
+            exit 1
+          fi
+          if [ "${{ inputs.boot_opt }}" = "true" ]; then
+            scripts/config --file out/.config \
+              --disable INIT_ON_ALLOC_DEFAULT_ON \
+              --disable INIT_ON_FREE_DEFAULT_ON \
+              --disable SCHEDSTATS \
+              --disable DEBUG_INFO \
+              --disable DEBUG_INFO_DWARF4
+          fi
+          if [ "${{ inputs.boot_opt }}" = "true" ]; then
+            ! grep -q '^CONFIG_INIT_ON_ALLOC_DEFAULT_ON=y' out/.config \
+              || { echo "::error::boot_opt requested but INIT_ON_ALLOC_DEFAULT_ON still on"; exit 1; }
+            echo "-- boot_opt active: INIT_ON_ALLOC/INIT_ON_FREE/SCHEDSTATS/DEBUG_INFO off"
+          fi
+          grep -q '^CONFIG_KPROBES=y' out/.config \
+            || { echo "::error::CONFIG_KPROBES not enabled - avc_spoof would silently fail"; exit 1; }
+          grep -q '^CONFIG_KPM=y' out/.config \
+            && { echo "::error::CONFIG_KPM should stay off"; exit 1; } || true
+
+      - name: Sanitize /proc/config.gz embedding (slim12)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== slim12 /proc/config.gz =="
+          python3 - <<'PYEOF'
+          import re, sys
+          mk = open('kernel/Makefile').read()
+          pat_vendor = re.compile(
+              r'(\$\(obj\)/config_data:\s*\$\(KCONFIG_CONFIG\)\s*FORCE\n\t)'
+              r'\$\(call filechk,cat\)')
+          pat_main = re.compile(
+              r'(\$\(obj\)/config_data\.gz:\s*\$\(KCONFIG_CONFIG\)\s*FORCE\n\t)'
+              r'\$\(call if_changed,gzip\)')
+          sanitize = ('grep -vE "^(CONFIG_KSU|CONFIG_SUSFS|CONFIG_KPM)|'
+                      '^# CONFIG_(KSU|SUSFS|KPM)[A-Z0-9_]* is not set|'
+                      '[Kk]ernel[Ss][Uu]|[Ss]u[Kk]i[Ss][Uu]|[Ss][Uu][Ss][Ff][Ss]" ')
+          if pat_vendor.search(mk):
+              mk = pat_vendor.sub(lambda m: m.group(1) + sanitize + '$(KCONFIG_CONFIG) > $@', mk)
+              print('patched (vendor form): config_data now strips KSU/SUSFS/KPM lines')
+          elif pat_main.search(mk):
+              mk = pat_main.sub(lambda m: m.group(1) + sanitize
+                                + '$(KCONFIG_CONFIG) | gzip -n -9 > $@', mk)
+              print('patched (mainline form): config_data.gz generated from KSU/SUSFS/KPM-free .config')
+          else:
+              i = mk.find('config_data')
+              ctx = mk[max(0, i-200):i+300] if i != -1 else '(not found at all)'
+              sys.exit('::error::neither vendor nor mainline IKCONFIG rule found in kernel/Makefile; context: ' + repr(ctx))
+          open('kernel/Makefile', 'w').write(mk)
+          PYEOF
+          grep -n -A1 'config_data\.gz: \|config_data: ' kernel/Makefile
+          echo "-- slim12: sanitize patch applied (build will regenerate config_data via FORCE)"
+
+      - name: Fix misleading indentation in mi_dsi_panel.c (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, sys
+          p = "techpack/display/msm/mi_disp/mi_dsi_panel.c"
+          if not os.path.exists(p):
+              print("::warning::mi_dsi_panel.c not found - skipping (non-fatal)")
+              sys.exit(0)
+          s = open(p).read()
+          old = ("\t\t\telse\n"
+                 "\t\t\t\tmi_dsi_update_backlight_in_aod(panel, true);\n"
+                 "\t\t\t\tif (mi_cfg->panel_id == 0x4C3900360200)\n"
+                 "\t\t\t\t\tmi_dsi_update_lhbm_dc_gain(panel,DSI_CMD_SET_MI_LOCAL_HBM_OFF_TO_NORMAL);\n"
+                 "\t\t\t\tdsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_LOCAL_HBM_OFF_TO_NORMAL);\n")
+          new = ("\t\t\telse {\n"
+                 "\t\t\t\tmi_dsi_update_backlight_in_aod(panel, true);\n"
+                 "\t\t\t}\n"
+                 "\t\t\tif (mi_cfg->panel_id == 0x4C3900360200)\n"
+                 "\t\t\t\tmi_dsi_update_lhbm_dc_gain(panel,DSI_CMD_SET_MI_LOCAL_HBM_OFF_TO_NORMAL);\n"
+                 "\t\t\tdsi_panel_tx_cmd_set(panel, DSI_CMD_SET_MI_LOCAL_HBM_OFF_TO_NORMAL);\n")
+          if s.count(new) == 1:
+              print("-- mi_dsi_panel.c: already in canonical form (skip brace surgery)")
+          elif s.count(old) == 1:
+              s = s.replace(old, new)
+              print("-- mi_dsi_panel.c: else braces added, indentation aligned (semantics unchanged)")
+          else:
+              print("::warning::mi_dsi_panel anchor unmatched - relying on L3 pragma (non-fatal)")
+          PRAGMA = '#pragma clang diagnostic ignored "-Wmisleading-indentation"\n'
+          if PRAGMA not in s:
+              idx = s.find("#include")
+              if idx == -1:
+                  sys.exit("::error::mi_dsi_panel.c has no #include - unexpected source")
+              s = s[:idx] + PRAGMA + s[idx:]
+              print("-- mi_dsi_panel.c: L3 -Wmisleading-indentation pragma inserted")
+          open(p, "w").write(s)
+          PYEOF
+          grep -q '#pragma clang diagnostic ignored "-Wmisleading-indentation"' \
+            techpack/display/msm/mi_disp/mi_dsi_panel.c \
+            || { echo "::error::mi_dsi_panel.c pragma missing"; exit 1; }
+          echo "-- verified: mi_dsi_panel.c -Wmisleading-indentation suppression in place"
+
+      - name: Fix ignored kstrtou32 return in bootinfo.c (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, re, sys
+          p = "techpack/bootinfo/bootinfo.c"
+          if not os.path.exists(p):
+              print("::warning::bootinfo.c not found - skipping (non-fatal)")
+              sys.exit(0)
+          s = open(p).read()
+          fixed = []
+          for var in ("pu_reason", "pd_reason"):
+              old = "\tkstrtou32(buf, 16, &" + var + ");\n\treturn 0;\n"
+              new = "\treturn kstrtou32(buf, 16, &" + var + ");\n"
+              if s.count(old) == 1:
+                  s = s.replace(old, new)
+                  fixed.append(var + "(L1)")
+                  continue
+              pat = re.compile(r'\tkstrtou32\(buf, 16, &' + var + r'\);[ \t]*\n\treturn 0;[ \t]*\n')
+              if len(pat.findall(s)) == 1:
+                  s = pat.sub(new, s, count=1)
+                  fixed.append(var + "(L2)")
+          if fixed:
+              open(p, "w").write(s)
+              print("-- bootinfo.c: kstrtou32 return propagated:", ", ".join(fixed))
+          else:
+              print("-- bootinfo.c: L1/L2 anchors unmatched; applying L3 pragma suppress")
+          PRAGMA = '#pragma clang diagnostic ignored "-Wunused-result"\n'
+          if PRAGMA not in s:
+              idx = s.find("#include")
+              if idx == -1:
+                  raise SystemExit("::error::bootinfo.c has no #include - unexpected source, abort")
+              open(p, "w").write(s[:idx] + PRAGMA + s[idx:])
+              print("-- bootinfo.c: L3 -Wunused-result pragma inserted before first #include")
+          PYEOF
+          grep -q '#pragma clang diagnostic ignored "-Wunused-result"' techpack/bootinfo/bootinfo.c \
+            || { echo "::error::bootinfo.c pragma missing"; exit 1; }
+          echo "-- verified: bootinfo.c -Wunused-result suppression in place"
+
+      - name: Fix misleading indentation in cam_flash_core.c add_req block
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import sys
+          p = "techpack/camera_star/drivers/cam_sensor_module/cam_flash/cam_flash_core.c"
+          s = open(p).read()
+          PRAGMA = '#pragma clang diagnostic ignored "-Wmisleading-indentation"\n'
+          if 'fctrl->bridge_intf.crm_cb->add_req) {' in s:
+              print("-- cam_flash_core.c: guard braces already present (skip surgery)")
+          else:
+              lines = s.splitlines(keepends=True)
+              gi = next((i for i, ln in enumerate(lines)
+                         if ln.strip() == "if (fctrl->bridge_intf.crm_cb &&"
+                         and lines[i + 1].strip() == "fctrl->bridge_intf.crm_cb->add_req)"), None)
+              if gi is None:
+                  print("::warning::cam_flash guard anchor not found - relying on L3 pragma (non-fatal)")
+              else:
+                  call, err = lines[gi + 2], lines[gi + 3]
+                  assert call.strip() == "rc = fctrl->bridge_intf.crm_cb->add_req(&add_req);", \
+                      "add_req call line drifted - manual review needed"
+                  es = err.strip()
+                  assert es.startswith("if") and "(rc) {" in es, \
+                      "if (rc) line drifted - manual review needed"
+                  depth, j = 0, gi + 3
+                  while j < len(lines):
+                      depth += lines[j].count("{") - lines[j].count("}")
+                      if depth == 0:
+                          break
+                      j += 1
+                  assert depth == 0 and lines[j].strip() == "}", \
+                      "inner if(rc) close brace not found - manual review needed"
+                  indent = lines[gi][: len(lines[gi]) - len(lines[gi].lstrip())]
+                  lines[gi + 1] = lines[gi + 1].rstrip() + " {\n"      # Cerrar bloque con {
+                  lines[gi + 3] = err.replace("if  (rc)", "if (rc)")   # Normalizar espacios
+                  lines.insert(j + 1, indent + "}\n")                  # Cerrar bloque con }
+                  s = "".join(lines)
+                  print(f"-- cam_flash_core.c: guard braces restored (guard L{gi + 1}, close after L{j + 1})")
+          if PRAGMA not in s:
+              idx = s.find("#include")
+              if idx == -1:
+                  sys.exit("::error::cam_flash_core.c has no #include - unexpected source")
+              s = s[:idx] + PRAGMA + s[idx:]
+              print("-- cam_flash_core.c: L3 -Wmisleading-indentation pragma inserted")
+          open(p, "w").write(s)
+          PYEOF
+          grep -q '#pragma clang diagnostic ignored "-Wmisleading-indentation"' \
+            techpack/camera_star/drivers/cam_sensor_module/cam_flash/cam_flash_core.c \
+            || { echo "::error::cam_flash_core.c pragma missing"; exit 1; }
+          echo "-- verified: cam_flash_core.c -Wmisleading-indentation suppression in place"
+
+      - name: Fix mixed-type min() in tcp_output.c srtt clamp (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import re
+          p = "net/ipv4/tcp_output.c"
+          s = open(p).read()
+          old = "threshold = min(srtt_in_ns >> 1, NSEC_PER_MSEC);"
+          new = "threshold = min_t(u64, srtt_in_ns >> 1, NSEC_PER_MSEC);"
+          if new in s:
+              print("-- tcp_output.c: min_t fix already present (idempotent)")
+          elif old in s:
+              n = s.count(old)
+              assert n == 1, f"anchor count {n} != 1 (source moved?)"
+              open(p, "w").write(s.replace(old, new))
+              print("-- tcp_output.c: min() -> min_t(u64,...) (types unified, no behavior change)")
+          else:
+              pat = re.compile(
+                  r'threshold\s*=\s*min\(\s*srtt_in_ns\s*>>\s*1\s*,\s*NSEC_PER_MSEC\s*\)\s*;')
+              hits = pat.findall(s)
+              assert len(hits) == 1, f"regex anchor count {len(hits)} != 1 - manual review needed"
+              s = pat.sub('threshold = min_t(u64, srtt_in_ns >> 1, NSEC_PER_MSEC);', s)
+              open(p, "w").write(s)
+              print("-- tcp_output.c: min() -> min_t(u64,...) via L2 regex (whitespace-tolerant)")
+          PYEOF
+          grep -q 'min_t(u64, srtt_in_ns >> 1, NSEC_PER_MSEC)' net/ipv4/tcp_output.c \
+            || { echo "::error::tcp_output.c min_t fix verification failed"; exit 1; }
+          echo "-- verified: tcp_output.c min_t(u64) fix in place"
+
+      - name: Fix misleading indentation in cyttsp5_device_access.c (pure reindent)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, re, sys
+          p = "drivers/input/touchscreen/cyttsp5/cyttsp5_device_access.c"
+          if not os.path.exists(p):
+              print("::warning::cyttsp5_device_access.c not found - skipping (non-fatal)")
+              sys.exit(0)
+          s = open(p).read()
+          old1 = ("\tif (test_item > 0 && test_item < 5)\n"
+                  "\t\trange_check = 0;\n"
+                  "\t\tdad->cmcp_test_items = test_item;\n"
+                  "\t\tdad->cmcp_range_check = range_check;\n"
+                  "\t\tdad->cmcp_force_calibrate = force_calibrate;\n"
+                  "\t\tparade_debug(dev, DEBUG_LEVEL_2,\n"
+                  "\t\t\t\"%s: Test item is %s; Range check is %s; Force calibrate is %s.\\n\",\n"
+                  "\t\t\t__func__,\n"
+                  "\t\t\tcmcp_test_case_array[test_item],\n"
+                  "\t\t\tcmcp_test_range_check_array[range_check],\n"
+                  "\t\t\tcmcp_test_force_cal_array[force_calibrate]);\n")
+          new1 = ("\tif (test_item > 0 && test_item < 5)\n"
+                  "\t\trange_check = 0;\n"
+                  "\tdad->cmcp_test_items = test_item;\n"
+                  "\tdad->cmcp_range_check = range_check;\n"
+                  "\tdad->cmcp_force_calibrate = force_calibrate;\n"
+                  "\tparade_debug(dev, DEBUG_LEVEL_2,\n"
+                  "\t\t\"%s: Test item is %s; Range check is %s; Force calibrate is %s.\\n\",\n"
+                  "\t\t__func__,\n"
+                  "\t\tcmcp_test_case_array[test_item],\n"
+                  "\t\tcmcp_test_range_check_array[range_check],\n"
+                  "\t\tcmcp_test_force_cal_array[force_calibrate]);\n")
+          old2 = ("\t\t\t\t\tfor (j = 1; j < tx_num; j++)\n"
+                  "\t\t\t\t\t\tindex = prepare_print_data(\n"
+                  "\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t&cmcp_info->cm_sensor_column_delta[(j-1)*rx_num+i],\n"
+                  "\t\t\t\t\t\tindex, 1);\n"
+                  "\t\t\t\t\t\tindex = prepare_print_string(\n"
+                  "\t\t\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t\t\t\t\t\t\"\\n\", index);\n")
+          new2 = ("\t\t\t\t\tfor (j = 1; j < tx_num; j++)\n"
+                  "\t\t\t\t\t\tindex = prepare_print_data(\n"
+                  "\t\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t\t\t\t\t&cmcp_info->cm_sensor_column_delta[(j-1)*rx_num+i],\n"
+                  "\t\t\t\t\t\t\tindex, 1);\n"
+                  "\t\t\t\t\tindex = prepare_print_string(\n"
+                  "\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t\t\t\t\"\\n\", index);\n")
+          base3 = ("\t\t\t\t\tfor (j = 0; j < tx_num; j++)\n"
+                   "\t\t\t\t\t\tindex = prepare_print_data(\n"
+                   "\t\t\t\t\t\t\tout_buf,\n"
+                   "\t\t\t\t&cmcp_info->cm_sensor_row_delta[j*rx_num+i-1],\n"
+                   "\t\t\t\t\t\t\tindex, 1);\n"
+                   "\t\t\t\t\t\tindex = prepare_print_string(\n")
+          tails3 = ("\t\t\t\t\t\t\t\tout_buf,\n"
+                    "\t\t\t\t\t\t\t\t\"\\n\", index);\n",
+                    "\t\t\t\t\t\t\tout_buf,\n"
+                    "\t\t\t\t\t\t\t\"\\n\", index);\n")
+          new3 = ("\t\t\t\t\tfor (j = 0; j < tx_num; j++)\n"
+                  "\t\t\t\t\t\tindex = prepare_print_data(\n"
+                  "\t\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t\t\t\t\t&cmcp_info->cm_sensor_row_delta[j*rx_num+i-1],\n"
+                  "\t\t\t\t\t\t\tindex, 1);\n"
+                  "\t\t\t\t\tindex = prepare_print_string(\n"
+                  "\t\t\t\t\t\tout_buf,\n"
+                  "\t\t\t\t\t\t\"\\n\", index);\n")
+          orig = s
+          applied = []
+          if s.count(new1) == 1 and s.count(new2) == 1 and s.count(new3) == 1:
+              print("-- cyttsp5_device_access.c: already in canonical form, skipping")
+              sys.exit(0)
+          for name, o, n in [("cmcp block", old1, new1),
+                             ("column-delta loop", old2, new2)]:
+              c = s.count(o)
+              if c == 1:
+                  s = s.replace(o, n)
+                  applied.append(name)
+              else:
+                  print(f"::warning::{name}: anchor count {c} != 1 - skipped (non-fatal)")
+          hit = False
+          for tail in tails3:
+              o = base3 + tail
+              if s.count(o) == 1:
+                  s = s.replace(o, new3)
+                  applied.append("row-delta loop")
+                  hit = True
+                  break
+          if not hit:
+              print("::warning::row-delta loop: no known anchor variant matched - skipped (non-fatal)")
+          assert re.sub(r"\s+", "", orig) == re.sub(r"\s+", "", s), \
+              "token stream changed - aborting (not a pure reindent)"
+          open(p, "w").write(s)
+          print(f"-- cyttsp5_device_access.c: reindented {len(applied)} site(s), token stream unchanged")
+          PYEOF
+          echo "-- verified: cyttsp5 reindent step completed"
+
+      - name: Fix PCI_VENDOR_ID_ASIX macro redefinition in 8250_pci.c (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, re, sys
+          p = "drivers/tty/serial/8250/8250_pci.c"
+          if not os.path.exists(p):
+              print("::warning::8250_pci.c not found - skipping (non-fatal)")
+              sys.exit(0)
+          s = open(p).read()
+          if "#undef PCI_VENDOR_ID_ASIX" in s:
+              print("-- 8250_pci.c: #undef already present (idempotent)")
+              sys.exit(0)
+          pat = re.compile(r'#define\s+PCI_VENDOR_ID_ASIX\s+0x9710')
+          hits = list(pat.finditer(s))
+          assert len(hits) == 1, \
+              f"anchor count {len(hits)} != 1 - manual review needed"
+          s = s[:hits[0].start()] + "#undef PCI_VENDOR_ID_ASIX\n" + s[hits[0].start():]
+          open(p, "w").write(s)
+          print("-- 8250_pci.c: #undef inserted before redefinition (0x9710 kept, no behavior change)")
+          PYEOF
+          grep -B1 'define PCI_VENDOR_ID_ASIX' drivers/tty/serial/8250/8250_pci.c | grep -q '#undef PCI_VENDOR_ID_ASIX' \
+            || { echo "::error::8250_pci.c #undef verification failed"; exit 1; }
+          echo "-- verified: 8250_pci.c macro redefinition guard in place"
+
+      - name: Fix array-parameter mismatch in qcacld parser_api.c (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import sys
+          p = "drivers/staging/qcacld-3.0/core/mac/src/sys/legacy/src/utils/src/parser_api.c"
+          s = open(p).read()
+          old = "uint8_t mdie[SIR_MDIE_SIZE])"
+          new = "uint8_t mdie[])"
+          c_old, c_new = s.count(old), s.count(new)
+          if c_old == 1:
+              s = s.replace(old, new)
+              open(p, "w").write(s)
+              print("-- parser_api.c: mdie[SIR_MDIE_SIZE] -> mdie[] (matches header)")
+          elif c_new >= 1 and c_old == 0:
+              print("-- parser_api.c: already fixed, skipping")
+          else:
+              sys.exit(f"::error::mdie anchor count old={c_old} new={c_new} (source moved?)")
+          PYEOF
+          grep -q 'uint8_t mdie\[\])' drivers/staging/qcacld-3.0/core/mac/src/sys/legacy/src/utils/src/parser_api.c \
+            || { echo "::error::mdie[] fix verification failed"; exit 1; }
+          ! grep -q 'uint8_t mdie\[SIR_MDIE_SIZE\])' drivers/staging/qcacld-3.0/core/mac/src/sys/legacy/src/utils/src/parser_api.c \
+            || { echo "::error::old mdie[SIR_MDIE_SIZE] definition still present"; exit 1; }
+          echo "-- verified: mdie[] matches header declaration (array-parameter silenced)"
+
+      - name: Fix sscanf %100s off-by-one in fts_spi (stack overflow guard)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, sys
+          fixes = {
+              "drivers/input/touchscreen/fts_spi/fts_proc.c": [
+                  ('sscanf(p, "%100s", path);', 'sscanf(p, "%99s", path);'),
+              ],
+              "drivers/input/touchscreen/fts_spi/fts.c": [
+                  ('sscanf(buf, "%100s %d %d", path, &mode[0], &mode[1]);',
+                   'sscanf(buf, "%99s %d %d", path, &mode[0], &mode[1]);'),
+              ],
+          }
+          for p, pairs in fixes.items():
+              if not os.path.exists(p):
+                  print(f"::warning::{p} not found - skipping (non-fatal)")
+                  continue
+              s = open(p).read()
+              for o, n in pairs:
+                  c = s.count(o)
+                  if c == 1:
+                      s = s.replace(o, n)
+                  elif n in s:
+                      print(f"-- {p}: already fixed, skipping")
+                      continue
+                  else:
+                      print(f"::warning::{p}: anchor count {c} != 1 - skipped (non-fatal)")
+                      continue
+              open(p, "w").write(s)
+              print(f"-- {p}: %100s -> %99s ({len(pairs)} site)")
+          PYEOF
+          ! grep -rn '%100s' drivers/input/touchscreen/fts_spi/ 2>/dev/null \
+            || { echo "::error::%100s still present in fts_spi"; exit 1; }
+          echo "-- verified: fts_spi sscanf width fixed, no %100s left"
+
+      - name: Fix unused label reset_assert in dwc3-qcom.c (no behavior change)
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 <<'PYEOF'
+          import os, re, sys
+          p = "drivers/usb/dwc3/dwc3-qcom.c"
+          if not os.path.exists(p):
+              print("::warning::dwc3-qcom.c not found - skipping (non-fatal)")
+              sys.exit(0)
+          s = open(p).read()
+          if re.search(r'\bgoto\s+reset_assert\s*;', s):
+              sys.exit("::error::goto reset_assert exists in file (possibly under #ifdef) - "
+                       "manual review needed: wrap label with matching #ifdef or confirm "
+                       "current defconfig excludes it")
+          label_pat = re.compile(r'^reset_assert:[ \t]*\n', re.M)
+          m = label_pat.search(s)
+          if not m:
+              if "reset_assert:" not in s:
+                  print("-- dwc3-qcom.c: reset_assert label already removed, skipping")
+                  sys.exit(0)
+              sys.exit("::error::anchor '^reset_assert:' not found (source moved?)")
+          s = s[:m.start()] + s[m.end():]
+          open(p, "w").write(s)
+          print("-- dwc3-qcom.c: removed unused reset_assert label (no goto references)")
+          PYEOF
+          ! grep -q '^reset_assert:' drivers/usb/dwc3/dwc3-qcom.c \
+            || { echo "::error::reset_assert label still present"; exit 1; }
+          echo "-- verified: reset_assert label removed, no goto references in file"
+
+      - name: Fix focaltech touchscreen Makefile indentation
+        working-directory: kernel
+        run: |
+          set -e
+          FOCALTECH_MAKEFILE="drivers/input/touchscreen/focaltech_touch/Makefile"
+          if [ -f "$FOCALTECH_MAKEFILE" ]; then
+            sed -i 's/^ \+/\t/' "$FOCALTECH_MAKEFILE"
+            echo "Fixed leading spaces in focaltech Makefile"
+          fi
+
+          for entry in \
+            "drivers/staging/qcacld-3.0:-Wno-format" \
+            "drivers/staging/qca-wifi-host-cmn:-Wno-format" \
+            "drivers/thermal:-Wno-fortify-source"; do
+            DIR="${entry%%:*}"
+            FLAG="${entry##*:}"
+            if [ -d "$DIR" ] && [ -f "$DIR/Makefile" ]; then
+              grep -q -- "$FLAG" "$DIR/Makefile" || echo "ccflags-y += $FLAG" >> "$DIR/Makefile"
+            fi
+          done
+
+      - name: Build Kernel
+        id: build
+        working-directory: kernel
+        env:
+          KBUILD_BUILD_TIMESTAMP: ${{ inputs.kbuild_build_timestamp }}
+        run: |
+          export ARCH=arm64
+          export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
+          export LLVM=1 LLVM_IAS=1 \
+                 CLANG_TRIPLE=aarch64-linux-gnu- \
+                 CROSS_COMPILE=aarch64-linux-gnu- \
+                 CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          export CCACHE_DIR="${{ github.workspace }}/.ccache"
+          export CCACHE_MAXSIZE=8G
+          export KBUILD_BUILD_USER=builder
+          export KBUILD_BUILD_HOST=android-build
+          printf '%s' "$KBUILD_BUILD_TIMESTAMP" | grep -Eq \
+            '^[A-Z][a-z]{2} [A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z]{3,4} [0-9]{4}( f2fs-hash:[0-9a-f]+)?$' \
+            || { echo "::error::Formato de kbuild_build_timestamp no valido: $KBUILD_BUILD_TIMESTAMP"; exit 1; }
+          echo "-- KBUILD_BUILD_TIMESTAMP=$KBUILD_BUILD_TIMESTAMP"
+
+          echo "== Preinstalando cabeceras UAPI para SukiSU preinit runner =="
+          make -j$(nproc) O=out ARCH=arm64 \
+            CC="ccache clang" LD="ld.lld" AR="llvm-ar" NM="llvm-nm" \
+            headers_install INSTALL_HDR_PATH="$PWD/out/usr" \
+            || echo "::warning::headers_install failed, SukiSU preinit will stay disabled (non-fatal)"
+          test -f out/usr/include/linux/unistd.h \
+            && echo "-- preinit UAPI headers ready" \
+            || echo "::warning::usr/include/linux/unistd.h missing, preinit will be disabled"
+
+          echo "== Autocomprobacion slim9: compilando obfuscated runner.c =="
+          RUNNER_SELFTEST_CFLAGS="--target=aarch64-linux-gnu -std=gnu11 -Os -Wall \
+            -nostdinc -isystem $(clang -print-file-name=include) \
+            -Idrivers/kernelsu/preinit/runner/nolibc -I$PWD/out/usr/include \
+            -Idrivers/kernelsu/include \
+            -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+            -fno-asynchronous-unwind-tables -fno-unwind-tables \
+            -ffunction-sections -fdata-sections"
+          if clang $RUNNER_SELFTEST_CFLAGS \
+              -c -o /tmp/runner_selftest.o drivers/kernelsu/preinit/runner/runner.c \
+              2>/tmp/runner_selftest.log; then
+            ld.lld -static -nostdlib -e _start --gc-sections -s \
+              -o /tmp/runner_selftest.elf /tmp/runner_selftest.o \
+              && echo "-- runner.c compiles & links OK after obfuscation" \
+              || { echo "::error::obfuscated runner link failed"; ld.lld -v; exit 1; }
+          else
+            echo "::error::obfuscated runner.c failed to compile — full error follows"
+            cat /tmp/runner_selftest.log
+            echo "::hint::Desactiva obfuscate_symbols en las entradas del workflow para recuperar la compilacion"
+            exit 1
+          fi
+
+          set +e
+          make -j$(nproc) O=out ARCH=arm64 \
+            CC="ccache clang" LD="ld.lld" AR="llvm-ar" NM="llvm-nm" \
+            OBJCOPY="llvm-objcopy" OBJDUMP="llvm-objdump" STRIP="llvm-strip" \
+            CLANG_TRIPLE="aarch64-linux-gnu-" CROSS_COMPILE="aarch64-linux-gnu-" \
+            KCFLAGS="-Wno-unknown-warning-option -Wno-error -Wno-format -Wno-incompatible-pointer-types \
+            -Wno-implicit-function-declaration -Wno-strict-prototypes -Wno-missing-prototypes \
+            -Wno-int-conversion -Wno-declaration-after-statement \
+            -Wframe-larger-than=131072 -Wno-unused-variable -Wno-unused-function \
+            -Wno-missing-braces -Wno-int-to-pointer-cast -Wno-address-of-packed-member \
+            -Wno-return-type -Wno-shift-negative-value -Wno-array-bounds \
+            -Wno-misleading-indentation -Wno-unused-result -Wno-unused-label \
+            -Wno-macro-redefined -Wno-array-parameter -Wno-fortify-source" \
+            HOSTCFLAGS="" 2>&1 | tee build.log
+
+          if [ ${PIPESTATUS[0]} -ne 0 ]; then
+            echo "::error::Kernel build failed. Last 200 lines:"
+            tail -n 200 build.log
+            exit 1
+          fi
+
+          echo "=== Build finished ==="
+          KV=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' build.log | grep -o '[0-9]*$' || true)
+          echo "KSU_VERSION=${KV:-unknown}"
+          case "${KV:-}" in
+            3[0-9][0-9][0-9][0-9]) echo "-- KSU_VERSION in Nova range (3xxxx), ok" ;;
+            *) echo "::warning::KSU_VERSION=${KV:-unknown} fuera del rango 3xxxx (posible limite de API)" ;;
+          esac
+          ccache -s 2>/dev/null || true
+          ls -lh out/arch/arm64/boot/Image
+
+          echo "== Escaneo de cadenas en Image =="
+          STRINGS_IMG=$(strings out/arch/arm64/boot/Image 2>/dev/null || true)
+          for pat in 'ksu_' 'susfs_' 'sukisu' 'KernelSU' 'rsx_' 'rsy_'; do
+            N=$(printf '%s\n' "$STRINGS_IMG" | grep -ci "$pat" || true)
+            echo "  fingerprint '$pat': $N hits"
+          done
+
+      - name: Verify config.gz sanitization (slim12)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "== slim12: verificando saneamiento de configuracion embebida =="
+          if [ ! -f out/kernel/config_data.gz ]; then
+            echo "::error::out/kernel/config_data.gz not produced — IKCONFIG off?"; exit 1
+          fi
+          if zcat out/kernel/config_data.gz | grep -E '^(CONFIG_KSU|CONFIG_SUSFS|CONFIG_KPM)|^# CONFIG_(KSU|SUSFS|KPM)'; then
+            echo "::error::config_data.gz still contains KSU/SUSFS fingerprints"
+            exit 1
+          fi
+          if zcat out/kernel/config_data.gz | grep -iwE 'ksu|kernelsu|sukisu|susfs'; then
+            echo "::error::config_data.gz still contains KernelSU/SUSFS word-boundary fingerprints (slim46)"
+            exit 1
+          fi
+          TOTAL=$(zcat out/kernel/config_data.gz | wc -l)
+          FULL=$(wc -l < out/.config)
+          echo "sanitized=$TOTAL lines, full=$FULL lines"
+          [ "$TOTAL" -gt 100 ] || { echo "::error::sanitized config suspiciously small"; exit 1; }
+          echo "-- slim46: /proc/config.gz will expose ZERO KernelSU/SUSFS entries (anchored + non-anchored purge); file itself stays for MIUI boot services"
+
+      - name: Verify uname stock format (slim41)
+        working-directory: kernel
+        env:
+          TS: ${{ inputs.kbuild_build_timestamp }}
+        run: |
+          set -euo pipefail
+          REL="$(cat out/include/config/kernel.release)"
+          echo "KERNELRELEASE=$REL"
+          if [ "$REL" != "5.4.302--6-g59565037-ab63821773" ]; then
+            echo "::error::KERNELRELEASE not in expected stock format: $REL"
+          echo " expected: 5.4.302--6-g59565037-ab63821773 (v7/v8 )"
+            exit 1
+          fi
+          echo "-- slim41: uname/proc-version will report stock-format release (digits-only g-segment, no -dirty)"
+
+          COMPILE_H=out/include/generated/compile.h
+          test -f "$COMPILE_H" || { echo "::error::compile.h missing"; exit 1; }
+          grep -F "$TS" "$COMPILE_H" >/dev/null \
+            || { echo "::error::UTS_VERSION does not contain the stock timestamp — uname -v would leak the build date"; exit 1; }
+          echo "-- compile.h UTS_VERSION carries stock timestamp: $TS"
+          if strings out/arch/arm64/boot/Image | grep -F "$TS" >/dev/null; then
+            echo "-- Image strings contain stock timestamp OK"
+          else
+            echo "::error::stock timestamp not found in Image strings"; exit 1
+          fi
+          BANNER=$(strings out/arch/arm64/boot/Image | grep -F "Linux version $REL" | head -1)
+          test -n "$BANNER" \
+            || { echo "::error::linux_banner missing release string - /proc/version would diverge from uname"; exit 1; }
+          echo "$BANNER" | grep -F "$TS" >/dev/null \
+            || { echo "::error::linux_banner TS mismatch: uname -v and /proc/version would disagree (slim49 core fix)"; exit 1; }
+          echo "-- slim49: linux_banner unified: $BANNER"
+          if strings out/arch/arm64/boot/Image | grep -E '#1 SMP PREEMPT [A-Z][a-z]{2} [ 0-9][0-9] 20[0-9]{2}' | grep -vF "$TS" >/dev/null; then
+            echo "::warning::Image contains other recent UTS strings besides the stock timestamp - check for stale objects in ccache"
+          fi
+
+      - name: Package AnyKernel3
+        run: |
+          set -e
+          TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
+          IMG_PATH="${{ env.KERNEL_DIR }}/${{ env.OUTPUT_DIR }}/arch/arm64/boot/Image"
+          test -f "$IMG_PATH"
+
+          rm -rf AnyKernel3
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git
+          cd AnyKernel3
+
+          cp "$IMG_PATH" ./Image
+          gzip -9 -f ./Image
+          rm -f ./Image
+
+          cat > anykernel.sh <<'AK3'
+
+          properties() { '
+          kernel.string=Tech Kernel for Mi11 Ultra (Star) by Tech Master
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=star
+          device.name2=mars
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+          [ -n "$AKHOME" ] || AKHOME="${home:-$PWD}"; # AK3 antiguo usa $home
+
+          # Analiza la imagen que se va a instalar (la del zip) y detecta KSU/SUSFS.
+          # Metodo "config": lee la .config embebida (CONFIG_IKCONFIG). Si la imagen
+          # no trae config (o el grep del recovery no soporta -b), cae a busqueda de cadenas.
+          ak_scan_kernel() {
+            _img="$1"; _mode="${2:-auto}";
+            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0;
+            [ -f "$_img" ] || return 1;
+            _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
+            _raw="$_img";
+            if [ "$(head -c 2 "$_img" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+              zcat "$_img" > "$_tmp/raw" 2>/dev/null || gzip -dc "$_img" > "$_tmp/raw" 2>/dev/null;
+              [ -s "$_tmp/raw" ] && _raw="$_tmp/raw";
+            fi;
+            AK_RELEASE=$(LC_ALL=C grep -a -m1 -o 'Linux version [^ ]*' "$_raw" 2>/dev/null | head -n1 | sed 's/^Linux version //');
+            if [ "$_mode" != "cadenas" ]; then
+              _off=$(LC_ALL=C grep -abo 'IKCFG_ST' "$_raw" 2>/dev/null | head -n1 | cut -d: -f1);
+              case "$_off" in ''|*[!0-9]*) _off="" ;; esac;
+              if [ -n "$_off" ]; then
+                tail -c +$((_off + 9)) "$_raw" 2>/dev/null | zcat > "$_tmp/config" 2>/dev/null;
+                if grep -q '^CONFIG_' "$_tmp/config" 2>/dev/null; then
+                  AK_METHOD=config;
+                  if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
+                  if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
+                  if grep -q '^CONFIG_NOMOUNT=[ym]' "$_tmp/config"; then AK_NOMOUNT=1; fi;
+                  AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
+                fi;
+              fi;
+            fi;
+            if [ "$AK_METHOD" = "ninguno" ] && [ "$_mode" != "config" ]; then
+              AK_METHOD=cadenas;
+              if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
+              if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
+              if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
+            fi;
+            rm -rf "$_tmp" 2>/dev/null;
+            return 0;
+          }
+          # Valor de kernel-info.txt (lo genera el paso de empaquetado). Solo se usa
+          # si el sha256 de la Image del zip coincide con el de kernel-info.txt.
+          ak_info() { sed -n "s/^$1=//p" "$AKHOME/kernel-info.txt" 2>/dev/null | head -n1; }
+          ak_find_kernel() {
+            for _f in Image Image.gz Image.gz-dtb Image-dtb Image.lz4 zImage; do
+              if [ -f "$AKHOME/$_f" ]; then echo "$AKHOME/$_f"; return 0; fi;
+            done;
+            return 1;
+          }
+          ak_show_features() {
+            _k=$(ak_find_kernel) || { ui_print "- [!] No se encontro la imagen del kernel en el zip"; return 1; };
+            ui_print "- [*] Analizando la imagen del kernel a instalar...";
+            ak_scan_kernel "$_k";
+            if [ "$AK_METHOD" = "ninguno" ]; then
+              ui_print "- [!] No se pudo analizar la imagen";
+              return 1;
+            fi;
+            ui_print "- [i] Kernel: ${AK_RELEASE:-desconocido}";
+            _want=$(ak_info image_sha256); _have="";
+            if [ -n "$_want" ]; then _have=$(sha256sum "$_k" 2>/dev/null | cut -d' ' -f1); fi;
+            _verified=0; if [ -n "$_want" ] && [ "$_want" = "$_have" ]; then _verified=1; fi;
+            if [ "$AK_KSU" = 1 ]; then
+              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info ksu_name);
+              ui_print "- [+] KernelSU detectado${_n:+ ($_n)}";
+            else
+              ui_print "- [-] KernelSU no detectado";
+            fi;
+            if [ "$AK_SUSFS" = 1 ]; then
+              _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones activas";
+              ui_print "- [+] SUSFS detectado${_o:+ ($_o)}";
+            else
+              ui_print "- [-] SUSFS no detectado";
+            fi;
+            if [ "$AK_NOMOUNT" = 1 ]; then
+              _m=""; [ "$_verified" = 1 ] && _m=$(ak_info nomount_version);
+              ui_print "- [+] NoMount detectado${_m:+ ($_m)}";
+            else
+              ui_print "- [-] NoMount no detectado";
+            fi;
+            if [ -n "$_want" ] && [ "$_verified" = 0 ]; then
+              ui_print "- [!] kernel-info.txt no corresponde a esta imagen: se omite el nombre de KSU";
+            fi;
+          }
+
+          split_boot;
+
+          ak_show_features;
+
+          flash_boot;
+          AK3
+
+          chmod +x anykernel.sh
+
+          # kernel-info.txt: nombre real de esta compilacion. anykernel.sh solo lo
+          # muestra si el sha256 coincide con el de la Image empaquetada en el zip.
+          KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${{ env.KERNEL_DIR }}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
+          {
+            echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
+            [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
+            if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${{ env.KERNEL_DIR }}/NoMount" ]; then
+              echo "nomount_version=$(git -C "${{ env.KERNEL_DIR }}/NoMount" describe --tags --always 2>/dev/null)"
+            fi
+          } > kernel-info.txt
+          echo "-- kernel-info.txt --"; cat kernel-info.txt
+
+          # Autoprueba: misma funcion que usara el zip, ejecutada sobre la Image real.
+          echo "-- Autoprueba de deteccion sobre la Image --"
+          for m in config cadenas; do
+            (
+              set +e +o pipefail
+              . <(sed -n '/^          ak_scan_kernel() {/,/^          }$/p' anykernel.sh | sed 's/^          //')
+              ak_scan_kernel ./Image.gz "$m"
+              echo "metodo $m -> usado=$AK_METHOD ksu=$AK_KSU susfs=$AK_SUSFS nomount=$AK_NOMOUNT release=$AK_RELEASE"
+              [ "$AK_KSU" = 1 ] || echo "::warning::deteccion de KSU por '$m' dio 0 en un build KSU-Susfs; revisar marcadores de ak_scan_kernel"
+              if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ "$AK_NOMOUNT" != 1 ]; then
+                echo "::warning::NOMOUNT_APPLIED=true pero ak_scan_kernel (metodo $m) no detecto nomount en la Image"
+              fi
+            )
+          done
+
+          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip" ./*
+          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip"
+          UB=$(unzip -l "$AKZIP" | grep -c 'META-INF/com/google/android/update-binary' || true)
+          IMGZ=$(unzip -l "$AKZIP" | grep -cE '[ /]Image\.gz' || true)
+          GITN=$(unzip -l "$AKZIP" | grep -c '\.git/' || true)
+          [ "$UB" -ge 1 ] || { echo "::error::AK3 zip missing update-binary"; exit 1; }
+          [ "$IMGZ" -ge 1 ] || { echo "::error::AK3 zip missing Image.gz"; exit 1; }
+          [ "$GITN" = "0" ] || { echo "::error::AK3 zip contains .git entries"; exit 1; }
+          echo "-- AK3 self-check ok: update-binary+Image.gz present, no .git; anykernel.sh devicecheck=0 (TWRP fix v5)"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: star-SukiSU-Nova-slim594
+          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip
+
+      - name: Compilation report (always runs, success or failure)
+        id: report
+        if: ${{ always() }}
+        working-directory: kernel
+        env:
+          JOB_STATUS: ${{ job.status }}
+          O_BUILD: ${{ steps.build.outcome }}
+        shell: bash {0}
+        run: |
+          B="build.log"
+          R="build-report.txt"
+          case "$JOB_STATUS" in
+            success)   RES="EXITO" ;;
+            cancelled) RES="CANCELADO" ;;
+            *)         RES="FALLO" ;;
+          esac
+          {
+            echo "===== SukiSU Nova slim59.4 (star) - informe de compilacion ====="
+            echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
+            echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
+            echo "Defconfig: ${{ env.DEFCONFIG_NAME }}"
+            if [ -f out/include/config/kernel.release ]; then
+              echo "KERNELRELEASE: $(cat out/include/config/kernel.release)"
+            fi
+            echo
+            if [ -f "$B" ]; then
+              echo "--- Compilacion ---"
+              echo "warnings: $(grep -c ' warning: ' "$B" || true)  | errores: $(grep -c -E ' error: |\*\*\* ' "$B" || true)"
+              echo "Warnings por tipo (top 12):"
+              grep ' warning: ' "$B" | sed -nE 's/.*\[(-W[A-Za-z0-9=_+-]+)\]$/\1/p' | sort | uniq -c | sort -rn | head -n 12
+              echo
+              echo "SukiSU-Nova version detectada: $(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "$B" || echo 'no encontrada')"
+              echo "ccache:"
+              grep -E 'cache hit|cache miss|Hits:|Misses:|Cacheable calls' "$B" | tail -n 6 || true
+            else
+              echo "(no hay build.log: no se llego a compilar)"
+            fi
+            if [ -f out/arch/arm64/boot/Image ]; then
+              echo
+              echo "Image: $(stat -c %s out/arch/arm64/boot/Image) bytes"
+            fi
+            if [ "$JOB_STATUS" != "success" ] && [ -f "$B" ]; then
+              echo
+              echo "--- Errores detectados (max 60) ---"
+              grep -n -i -E 'error:|\*\*\* |undefined (reference|symbol)|fatal error|ld\.lld: error|clang(-[0-9]+)?: error|no space left|cannot allocate memory|Hunk #[0-9]+ FAILED' "$B" | head -n 60 || true
+              echo
+              echo "--- Ultimas 150 lineas de build.log ---"
+              tail -n 150 "$B"
+            fi
+          } > "$R" 2>&1
+          {
+            echo "### $RES - SukiSU Nova slim59.4 (star)"
+            echo
+            echo '```'
+            head -n 80 "$R"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: star-SukiSU-Nova-slim594-build-log
+          path: |
+            kernel/build.log
+            kernel/build-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Optional Release (publishes on every manual build)
+        if: inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: slim594_${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          cat > /tmp/release-notes.md <<'RELEASE_EOF'
+          - **slim59.4 4.6.4 dmesg + stock/live policy dump ** slim59.3 kernelsu detected 59.3 dmesg 30+ seal uid=10299 untrusted_app -EINVAL **stock policy untrusted_app security class ** policy dump stock 17 security untrusted_app app_zygote/shell compute_av+check_context → stock **-EACCES** 59.2/59.3 ** ** -EINVAL ** ** EACCES = = KSU slim57-59.3 ** = ** 7 access/context/user/create/relabel/member/validatetrans buffer avc_has_perm COMPUTE_AV/CHECK_CONTEXT/COMPUTE_USER/COMPUTE_CREATE/COMPUTE_RELABEL/COMPUTE_MEMBER/VALIDATE_TRANS stock -EACCES stock init/servicemanager/shell/app_zygote/zygote/webview_zygote/system_server stock type -EINVAL stock tcon/scon su-deny ksu_oracle 
+          - ** ** LSPosed + → 4.6.4 → `dmesg | grep ksu_oracle` precheck-deny stock EACCES tag ksu_oracle seal uid>=10000 -EINVAL 
+          - **slim59.3 v13 59.2 ** oracle diverge S1-S9 allowed=0 = su-deny K1-K7/N1/N2 -EINVAL = tcon context/user/create/relabel/member/validatetrans stock mountinfo 34 stock APEX loop KSU 0.14/0.04 1.2 ** = SCON ** v13 K tcon=live-only live policy ksu type app root `u:r:ksu:s0 u:object_r:<stock type>` access 59.2 stock source type -EINVAL DirtySepolicy ksu_oracle ** = ** L1 59.2 tcon=live-only → -EINVAL L2 scon=live-only tcon → ** SELinux ** security_sid_to_context init/servicemanager/ksu/su live init 59.1 = LSPosed + uid0 app_zygote app -EINVAL = stock ** slim58 uid>=10000 buffer → app_zygote/untrusted_app scon-pass ** LSPosed + dmesg init scon-pass → → 
+
+          - **slim59 v13 root/uid10000 pass slim58 = uid>=10000 ** app_zygote app_zygote root uid 0 stock policy app_zygote security:{compute_av,check_context} stock_policy.bin avd=0x9 → access/context stock uid0 app_zygote slim54~58 uid>=10000 → oracle live policydb ① oracle access/context/user/create/relabel/member transaction + validatetrans __user copy_from_user uid live-only type ksu/ksu_file/su_key/su_file/magisk/magisk_file → -EINVAL =stock type su setprocattr ksud supercall policy load load avc_has_perm selinuxfs ② su access sel_write_access security_compute_av_user scnprintf ":su:" → avd.allowed=0 avd.auditallow=0 auditdeny/seqno/flags stock su =dontaudit → auditdeny seqno=1 → shell→su transition su→shell_exec/toolbox_exec/servicemanager_prop/system_server/heapprofd live allow stock deny ③ validatetrans su → -EACCES stock su transition allow v13 denied EACCES ** setprocattr/load/supercall su transition **
+
+          - **slim58 oracle live-only type :su: slim57 ** policy dump oracle ①su type stock MIUI policy live/stock live-only 111 su vendor policy userfaultfd dontaudit KSU DirtySepolicy shell→su stock DENY slim56/57 ":su:" -EINVAL stock ② KSU live-only type = ksu ksu_file su_key type dump su_file/magisk/magisk_file policy slim57 slim54 susfs "su" "su_key" su stock parse → ksu/ksu_file/su_key -EINVAL slim55 reboot gate slim19/54 susfs 
+
+          - **slim57 run#6 slim42/46 TWRP "Updater ended with ERROR: 1"** = anykernel.sh do.devicecheck=1 TWRP A12 TWRP getprop / ro.product.device → abort("Unsupported Device!") BOOTMODE=true props 2026-11-24 bakasu-modern v5 slim do.devicecheck=0 + AK3 update-binary/Image.gz .git ** run#5 **
+          - **slim57 slim56 su ** slim56 root supercall su + su shell /data/adb/modules = su slim56 string_to_context_struct setprocattr su uid>=10000 su- context setexeccon/setcon -EINVAL slim54 ksu_selinux_hide_running false ① slim56 setprocattr/create/relabel/member stock su ② selinuxfs.c oracle my_write_access=access my_write_context=context sel_write_user=user uid>=10000 + ":ksu:"/":ksu_file:"/":su:"/":su_file:"/":magisk:"/":magisk_file:" → -EINVAL system_app ③setprocattr su = setcon type stock -EINVAL MAC EACCES access slim58 ** su → detected access -EINVAL **
+          - **slim56 avc oracle string_to_context_struct detected selinux_hide slim57 selinuxfs ** slim55 ①live/stock policy diff dump stock MIUI `allow app_zygote selinuxfs:file { read,write,open,... }` live stock KSU → app_zygote /sys/fs/selinux/access policydb avc ②vendor susfs v2.3.0 my_write_access/my_write_context `ksu_selinux_hide_running` SukiSU Nova feature/selinux_hide.c false → SELinux app sel_write_access slim54 susfs ③ policydb SukiSU rules.c ksu permissive /ksu_file allow domain ksu_file:* ALL 108 → tcontext=ksu_file stock type -EINVAL 
+          - **slim55 reboot supercall oracle detected ** SukiSU Nova builtin pin 4bec532 SukiSU_src/kernel/supercall/dispatch.c ksu_handle_sys_reboot SUSFS reboot(0xDEADBEEF, 0xCAFEBABE, ...) fd uid/ app 0 KSU fd stock root reboot() ns_capable -EPERM builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow stock root 100% detected KernelSU Root Root v9 prctl EINVAL BakaSU supercall reboot() prctl SukiSU Nova builtin SukiSU_src/kernel/supercall/dispatch.c KernelSU/kernel/supercall.c dispatch.c KSU_INSTALL_MAGIC2 root ksu_manager_uid_authorized return -EINVAL → kernel/reboot.c orig_flow stock ns_capable -EPERM errno fd builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow reboot_gate true Integrate slim55 reboot_gate=false manager uid ksud root \n - **slim54 avc oracle detected hacker native check ** libselinux API avc oracle open policy "hook " ksud sepolicy patch /sys/fs/selinux/load → policydb ksu/ksu_file type stock type → context -EINVAL avc_has_perm(untrusted_app, ksu_file, file, read) KSU allow/deny slim19 susfs_string_to_context_struct uid>=10000 access/context/setprocattr type KSU ksu/ksu_file/su/su_file/magisk/magisk_file → goto out → -EINVAL stock "type " root uid 0 susfs ksud libsepol patch su sid MIUI user build stock policy type SukiSU root supercall libselinux root app `echo "u:r:untrusted_app:s0 u:r:ksu_file:s0 file read" > /sys/fs/selinux/access` -EINVAL foo type policy slim20 
+          - **slim53 /data/adb stock detected ** chunqiu_timing_audit v11 app uid 10331 sus_path ** ** /data/adb/ksu statx 49.4ns ≈ 43.3ns ** ** root EACCES+221.8ns stock /data/adb ENOENT+~43ns errno EACCES≠ENOENT 5 root detected stock fs/namei.c filename_lookup stat/statx/newfstatat/faccessat/user_path fs/open.c do_sys_open open/openat root /data/adb{,/*} putname -ENOENT ≈40ns errno+ root uid 0 statx:newfstatat ratio 0.9 → slim45/46/52 
+          - **slim52 /data/local ino stat + getdents ** slim51 stat /data/local/tmp 5680 slim50 stat /data/local 1893309 ls -ai /data d_ino 1893375 slim50 vfs_statx fd open(O_PATH)+fstat vfs_statx_fd getdents inode ① fs/stat.c vfs_statx vfs_getattr security stat/statx/newfstatat/fstat/O_PATH+fstat /data/local→5679 /data/local/tmp→5680 ② fs/readdir.c iterate_dir dir_context actor getdents/getdents64/compat/ stat slim45/46 statx `stat /data/local` 5679 `stat /data/local/tmp` 5680 `ls -ai /data` local d_ino 5679
+          - **slim51 /proc/sys/kernel stock root detected ** root adb shell su readdir /proc/sys/kernel proc_view_mask / proc_view_uid_mask stock Root fs/proc/proc_sysctl.c ① proc_sys_lookup root -ENOENT stock ② readdir root stock root uid 0 / CAP_SYS_ADMIN root `ls /proc/sys/kernel | grep proc_view` su 
+          - **slim50 /data/local/tmp inode stock Suspicious Surroundings (b) ** (b) "ino=1893375" /data/local/tmp f2fs inode stat stock 5680 userdata → inode vfs_statx vfs_getattr path_put stat->ino=5680 5.4 stat/statx/newfstatat vfs_statx statx:newfstatat `stat /data/local/tmp` ino 5680 Susfs kstat path=/data/local/tmp ino=5680
+          - **slim49 slim48 ** uname -v Mar 2023 SukiSU /proc/version Oct 2026 stock uts KBUILD_BUILD_TIMESTAMP Mon Mar 20 12:57:12 UTC 2023 + Tampered kernel CI Image linux_banner release ** uname **
+          - **slim46 /proc/config.gz "KernelSU" ** slim44 `zcat /proc/config.gz | grep -i ksu` 3 2 Kconfig .config "# KernelSU - SUSFS" / "# end of KernelSU - SUSFS" IKCONFIG root slim12 ① KernelSU/kernelsu/SukiSU/sukisu/SUSFS/susfs ② `grep -iwE 'ksu|kernelsu|sukisu|susfs'` -i stock CHECKSUM ksu /proc/config.gz stock 0 
+          - **slim45 statx manual hook ** 4.6.4 detected = " KernelSU " newfstatat : statx > 1.2 SukiSU builtin hook manual hook fs/stat.c newfstatat ksu_handle_stat static_branch statx → newfstatat hook statx vfs_statx flag→flags → statx su → ~1.0 KernelSU CI SukiSU builtin builtin chunqiu-timing-audit.sh 
+          - **slim45 slim44 bit0 ** camouflage 81 → 80 detected " " " " bit0 40% bit0 `echo 81 > /proc/sys/kernel/proc_view_mask` 
+          - **slim43/44 ** uid ioprio -ESRCH + Tampered kernel uid getpriority/ioprio uid -ESRCH uid 24 uid 
+          - slim41 bit6 ioprio kallsyms ksu→kxu / susfs→suxfs 0 comm+cmdline slim34/35/36 mode 80 bit4 cmdline + bit6 ioprio gh CLI Release
+          - **slim22~31c ** overlayfs statfs /proc TracerPid + uid0 tracer kill/ptrace + sysctl unix/netlink socket cmdline verifiedbootstate getpriority nice 0 ESRCH 
+          - **slim38 ** daemon hide_procs=false camouflage 80 bit4 cmdline + bit6 ioprio exec ksud comm daemon_comm vendor.audio " " ESRCH hide_procs=true 
+          - **slim37** bit6 ioprio_set/ioprio_get 5,560 ioprio_set pid ESRCH/EPERM ioprio /proc =0 
+          - **slim38** kallsyms patch scripts/kallsyms.c read_symbol() ksu→kxu susfs→suxfs ksu 0 127 chksum "ksu" 102 "susfs" grep /proc/kallsyms 0 vanilla v5.4 0 host + 
+          - Release zip/artifact/tag = slim41 slim34 
+          - slim20 SELinux policy app/shell policy stock precompiled_sepolicy + status {0,0} + sus_avd spoof
+          - uname stock .scmversion --6-g59565037-ab63821773 + **uname -v stock ** KBUILD_BUILD_TIMESTAMP input kbuild_build_timestamp stock compile.h/Image 
+          - cpufreq revert boot_opt blob:none clone LSM file_permission KSU_VERSION Image Release 
+          - Release zip/artifact/tag/name = slim51
+          - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
+          RELEASE_EOF
+
+          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip 2>/dev/null | head -1 || true)
+          test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
+          echo "-- releasing $TAG  ($ZIP)"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" \
+              --title "SukiSU Nova slim594 (tcon-targeted oracle seal + su-deny restored + entry-node avc-oracle seal + reboot-oracle seal + adb-path existence ENOENT + stat/getdents ino normalization + sysctl stealth + statx symmetry + banner unification)" \
+              --notes-file /tmp/release-notes.md
+          fi
+          gh release upload "$TAG" "$ZIP" --clobber
