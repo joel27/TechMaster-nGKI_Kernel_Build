@@ -1628,12 +1628,8 @@ jobs:
           ' "$HK" || echo "(no encontrada con esa firma exacta)"
 
           echo
-          echo "########## Definicion del enum/valores de 'attr' (current/exec/fscreate/...) ##########"
-          grep -n "LSM_ATTR_\|PROCATTR_CURRENT\|PROCATTR_EXEC\|current.*exec.*fscreate" "$HK" security/selinux/*.h include/linux/lsm_hooks.h include/linux/security.h 2>/dev/null | grep -i "attr" | head -40
-
-          echo
-          echo "########## Todas las ocurrencias de ksu_selinux_hide_running ##########"
-          grep -rn "ksu_selinux_hide_running" . --include='*.c' --include='*.h' 2>/dev/null
+          echo "########## ksu_selinux_hide_running: todas las ocurrencias en el arbol ##########"
+          grep -rn "ksu_selinux_hide_running" . --include='*.c' --include='*.h' 2>/dev/null || echo "(sin coincidencias)"
 
           echo
           echo "########## sel_write_access() completa (selinuxfs.c) - ya sellada por slim58/59.4, solo para contraste ##########"
@@ -1660,10 +1656,14 @@ jobs:
           ' "$SF" || echo "(no encontrada con esa firma exacta)"
 
           echo
-          echo "########## grep rapido: que funciones de selinuxfs.c SI mencionan slim54/57/58/59 (para ver cuales quedaron afuera) ##########"
-          grep -n "^static ssize_t sel_write_\|^static ssize_t sel_read_" "$SF"
-          echo "--- marcadores slim5x presentes en el archivo, por linea ---"
-          grep -n "slim5[4-9]\|slim6[0-9]" "$SF" | head -60
+          echo "########## lista de funciones sel_write_*/sel_read_* en selinuxfs.c ##########"
+          grep -n "^static ssize_t sel_write_\|^static ssize_t sel_read_" "$SF" || echo "(sin coincidencias)"
+          echo "--- marcadores slim5x/6x presentes en selinuxfs.c, por linea ---"
+          grep -n "slim5[4-9]\|slim6[0-9]" "$SF" | head -60 || echo "(sin coincidencias)"
+
+          echo
+          echo "########## todos los callers de security_context_to_sid / security_context_str_to_sid / security_compute_av_user en todo security/selinux ##########"
+          grep -rn "security_context_to_sid(\|security_context_str_to_sid(\|security_compute_av_user(\|security_context_to_sid_force(" security/selinux/ --include='*.c' | grep -v "^security/selinux/ss/services.c:" || echo "(sin coincidencias)"
 
           echo
           echo "########## fin del diagnostico ##########"
@@ -2083,9 +2083,4 @@ jobs:
           if n1 != 1:
               sys.exit('::error::anchor1 (kern_table definition) hits=%d - NOT applied' % n1)
           s = s.replace(extern_anchor,
-              'extern int slim28_probe_camouflage_mode; /* slim28: defined in kernel/signal.c */\n'
-              '\n'
-              + extern_anchor, 1)
-          entry_anchor = (
-              '\t{\n'
-              '\t\t.procname\t= "modprobe
+              'extern int slim28_probe_camouflage_mode; /* slim28: defined in kernel/sig
