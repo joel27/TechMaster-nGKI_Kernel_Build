@@ -1394,6 +1394,27 @@ jobs:
                       + indent + '\t\t}\n'
                       + indent + '\t\ttbuf[tn] = \'\\0\';\n'
                       + indent + '\t\tif (slim58_has_ksu_type(tbuf)) {\n'
+                      + indent + '\t\t\t/* slim60: timing equalization - a genuinely unknown\n'
+                      + indent + '\t\t\t * type reaches this -EINVAL only after the real\n'
+                      + indent + '\t\t\t * scon+tcon resolution below runs and fails; do that\n'
+                      + indent + '\t\t\t * same work here (discarding the result) so a\n'
+                      + indent + '\t\t\t * recognized KSU type does not answer measurably\n'
+                      + indent + '\t\t\t * faster than an invalid one. */\n'
+                      + indent + '\t\t\t{\n'
+                      + indent + '\t\t\t\tu32 _eq_sid;\n'
+                      + indent + '\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\tif (_eq) {\n'
+                      + indent + '\t\t\t\t\tmemcpy(_eq, sbuf, sizeof(sbuf));\n'
+                      + indent + '\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\tkfree(_eq);\n'
+                      + indent + '\t\t\t\t}\n'
+                      + indent + '\t\t\t\t_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\tif (_eq) {\n'
+                      + indent + '\t\t\t\t\tmemcpy(_eq, tbuf, sizeof(tbuf));\n'
+                      + indent + '\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\tkfree(_eq);\n'
+                      + indent + '\t\t\t\t}\n'
+                      + indent + '\t\t\t}\n'
                       + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
                       + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s tcon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", tbuf, kbuf);\n'
@@ -1417,6 +1438,22 @@ jobs:
                       + indent + '\t\t\t\t\t"ksu_oracle: scon-pass uid=%u comm=%s node=%s scon=%s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf);\n'
                       + indent + '\t\t\t} else {\n'
+                      + indent + '\t\t\t\t/* slim60: timing equalization, see Layer 1 above. */\n'
+                      + indent + '\t\t\t\t{\n'
+                      + indent + '\t\t\t\t\tu32 _eq_sid;\n'
+                      + indent + '\t\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\tif (_eq) {\n'
+                      + indent + '\t\t\t\t\t\tmemcpy(_eq, sbuf, sizeof(sbuf));\n'
+                      + indent + '\t\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\t\tkfree(_eq);\n'
+                      + indent + '\t\t\t\t\t}\n'
+                      + indent + '\t\t\t\t\t_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\tif (_eq) {\n'
+                      + indent + '\t\t\t\t\t\tmemcpy(_eq, tbuf, sizeof(tbuf));\n'
+                      + indent + '\t\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
+                      + indent + '\t\t\t\t\t\tkfree(_eq);\n'
+                      + indent + '\t\t\t\t\t}\n'
+                      + indent + '\t\t\t\t}\n'
                       + indent + '\t\t\t\tprintk_ratelimited(KERN_INFO\n'
                       + indent + '\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s scon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf, kbuf);\n'
@@ -1444,6 +1481,20 @@ jobs:
                   + indent + '\t\tmemcpy(kbuf, buf, kn);\n'
                   + indent + '\t\tkbuf[kn] = \'\\0\';\n'
                   + indent + '\t\tif (slim58_has_ksu_type(kbuf)) {\n'
+                  + indent + '\t\t\t/* slim60: timing equalization - the real path below\n'
+                  + indent + '\t\t\t * resolves the whole buffer as a context before it\n'
+                  + indent + '\t\t\t * can fail; do that same work here (discarding the\n'
+                  + indent + '\t\t\t * result) so a recognized KSU type does not answer\n'
+                  + indent + '\t\t\t * measurably faster than a genuinely invalid one. */\n'
+                  + indent + '\t\t\t{\n'
+                  + indent + '\t\t\t\tu32 _eq_sid;\n'
+                  + indent + '\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
+                  + indent + '\t\t\t\tif (_eq) {\n'
+                  + indent + '\t\t\t\t\tmemcpy(_eq, kbuf, kn);\n'
+                  + indent + '\t\t\t\t\tsusfs_security_context_to_sid(_eq, kn, &_eq_sid, GFP_KERNEL);\n'
+                  + indent + '\t\t\t\t\tkfree(_eq);\n'
+                  + indent + '\t\t\t\t}\n'
+                  + indent + '\t\t\t}\n'
                   + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
                   + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s buf=%.96s\\n",\n'
                   + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", kbuf);\n'
@@ -5102,8 +5153,8 @@ jobs:
             )
           done
 
-          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip" ./*
-          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-${TIME}.zip"
+          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
+          AKZIP="../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip"
           UB=$(unzip -l "$AKZIP" | grep -c 'META-INF/com/google/android/update-binary' || true)
           IMGZ=$(unzip -l "$AKZIP" | grep -cE '[ /]Image\.gz' || true)
           GITN=$(unzip -l "$AKZIP" | grep -c '\.git/' || true)
@@ -5115,8 +5166,8 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: star-SukiSU-Nova-slim594
-          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip
+          name: Star-SukiSU-Nova-Tech
+          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
 
       - name: Compilation report (always runs, success or failure)
         id: report
@@ -5135,7 +5186,7 @@ jobs:
             *)         RES="FALLO" ;;
           esac
           {
-            echo "===== SukiSU Nova slim59.4 (star) - informe de compilacion ====="
+            echo "===== SukiSU Nova Tech (Star) - informe de compilacion ====="
             echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
             echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
@@ -5170,7 +5221,7 @@ jobs:
             fi
           } > "$R" 2>&1
           {
-            echo "### $RES - SukiSU Nova slim59.4 (star)"
+            echo "### $RES - SukiSU Nova Tech (Star)"
             echo
             echo '```'
             head -n 80 "$R"
@@ -5181,7 +5232,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
-          name: star-SukiSU-Nova-slim594-build-log
+          name: star-SukiSU-Nova-Tech-build-log
           path: |
             kernel/build.log
             kernel/build-report.txt
@@ -5232,7 +5283,7 @@ jobs:
           - Flashear un kernel conlleva riesgos; haz copia de seguridad del kernel original (el zip de Release se flashea directamente; el zip de Artifact requiere extraer primero el archivo exterior)
           RELEASE_EOF
 
-          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-slim594-*.zip 2>/dev/null | head -1 || true)
+          ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
           test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
           echo "-- releasing $TAG  ($ZIP)"
 
@@ -5240,7 +5291,7 @@ jobs:
             gh release edit "$TAG" --notes-file /tmp/release-notes.md
           else
             gh release create "$TAG" \
-              --title "SukiSU Nova slim594 (tcon-targeted oracle seal + su-deny restored + entry-node avc-oracle seal + reboot-oracle seal + adb-path existence ENOENT + stat/getdents ino normalization + sysctl stealth + statx symmetry + banner unification)" \
+              --title "SukiSU Nova Tech (tcon-targeted oracle seal + su-deny restored + entry-node avc-oracle seal + reboot-oracle seal + adb-path existence ENOENT + stat/getdents ino normalization + sysctl stealth + statx symmetry + banner unification)" \
               --notes-file /tmp/release-notes.md
           fi
           gh release upload "$TAG" "$ZIP" --clobber
