@@ -4844,7 +4844,11 @@ jobs:
           #   5) drivers/regulator/qpnp-lcdb-regulator.c：const void* 直接转 u8
           #      （-Wvoid-pointer-to-int-cast）→ 同样先经 unsigned long。
           python3 - <<'PYEOF'
+          import os
           def patch(path, anchor, repl, tag):
+              if not os.path.isfile(path):
+                  print('::warning::%s: file not found - skipped (not present in this tree)' % path)
+                  return
               s = open(path, encoding='utf-8', errors='surrogateescape').read()
               if tag in s:
                   print('-- %s: already patched (idempotent)' % path)
