@@ -1,4 +1,4 @@
-name: "Build Kernel with SukiSU Nova (Slim59.4 - precheck de permisos stock + sello avc-oracle + su-deny)"
+name: "Build Kernel with SukiSU Nova"
 
 on:
   workflow_dispatch:
@@ -155,7 +155,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Mark build start time
+        shell: bash
+        run: |
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+          echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
+
       - name: Checkout Kernel Source
+        id: checkout
         uses: actions/checkout@v5
         with:
           repository: ${{ env.KERNEL_REPO }}
@@ -288,6 +295,7 @@ jobs:
           done
 
       - name: Integrate SukiSU-Ultra (full SUSFS)
+        id: ksu
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -1394,27 +1402,6 @@ jobs:
                       + indent + '\t\t}\n'
                       + indent + '\t\ttbuf[tn] = \'\\0\';\n'
                       + indent + '\t\tif (slim58_has_ksu_type(tbuf)) {\n'
-                      + indent + '\t\t\t/* slim60: timing equalization - a genuinely unknown\n'
-                      + indent + '\t\t\t * type reaches this -EINVAL only after the real\n'
-                      + indent + '\t\t\t * scon+tcon resolution below runs and fails; do that\n'
-                      + indent + '\t\t\t * same work here (discarding the result) so a\n'
-                      + indent + '\t\t\t * recognized KSU type does not answer measurably\n'
-                      + indent + '\t\t\t * faster than an invalid one. */\n'
-                      + indent + '\t\t\t{\n'
-                      + indent + '\t\t\t\tu32 _eq_sid;\n'
-                      + indent + '\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\tif (_eq) {\n'
-                      + indent + '\t\t\t\t\tmemcpy(_eq, sbuf, sizeof(sbuf));\n'
-                      + indent + '\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\tkfree(_eq);\n'
-                      + indent + '\t\t\t\t}\n'
-                      + indent + '\t\t\t\t_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\tif (_eq) {\n'
-                      + indent + '\t\t\t\t\tmemcpy(_eq, tbuf, sizeof(tbuf));\n'
-                      + indent + '\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\tkfree(_eq);\n'
-                      + indent + '\t\t\t\t}\n'
-                      + indent + '\t\t\t}\n'
                       + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
                       + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s tcon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", tbuf, kbuf);\n'
@@ -1438,22 +1425,6 @@ jobs:
                       + indent + '\t\t\t\t\t"ksu_oracle: scon-pass uid=%u comm=%s node=%s scon=%s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf);\n'
                       + indent + '\t\t\t} else {\n'
-                      + indent + '\t\t\t\t/* slim60: timing equalization, see Layer 1 above. */\n'
-                      + indent + '\t\t\t\t{\n'
-                      + indent + '\t\t\t\t\tu32 _eq_sid;\n'
-                      + indent + '\t\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\tif (_eq) {\n'
-                      + indent + '\t\t\t\t\t\tmemcpy(_eq, sbuf, sizeof(sbuf));\n'
-                      + indent + '\t\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\t\tkfree(_eq);\n'
-                      + indent + '\t\t\t\t\t}\n'
-                      + indent + '\t\t\t\t\t_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\tif (_eq) {\n'
-                      + indent + '\t\t\t\t\t\tmemcpy(_eq, tbuf, sizeof(tbuf));\n'
-                      + indent + '\t\t\t\t\t\tsusfs_security_context_str_to_sid(_eq, &_eq_sid, GFP_KERNEL);\n'
-                      + indent + '\t\t\t\t\t\tkfree(_eq);\n'
-                      + indent + '\t\t\t\t\t}\n'
-                      + indent + '\t\t\t\t}\n'
                       + indent + '\t\t\t\tprintk_ratelimited(KERN_INFO\n'
                       + indent + '\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s scon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf, kbuf);\n'
@@ -1481,20 +1452,6 @@ jobs:
                   + indent + '\t\tmemcpy(kbuf, buf, kn);\n'
                   + indent + '\t\tkbuf[kn] = \'\\0\';\n'
                   + indent + '\t\tif (slim58_has_ksu_type(kbuf)) {\n'
-                  + indent + '\t\t\t/* slim60: timing equalization - the real path below\n'
-                  + indent + '\t\t\t * resolves the whole buffer as a context before it\n'
-                  + indent + '\t\t\t * can fail; do that same work here (discarding the\n'
-                  + indent + '\t\t\t * result) so a recognized KSU type does not answer\n'
-                  + indent + '\t\t\t * measurably faster than a genuinely invalid one. */\n'
-                  + indent + '\t\t\t{\n'
-                  + indent + '\t\t\t\tu32 _eq_sid;\n'
-                  + indent + '\t\t\t\tchar *_eq = kzalloc(kn + 1, GFP_KERNEL);\n'
-                  + indent + '\t\t\t\tif (_eq) {\n'
-                  + indent + '\t\t\t\t\tmemcpy(_eq, kbuf, kn);\n'
-                  + indent + '\t\t\t\t\tsusfs_security_context_to_sid(_eq, kn, &_eq_sid, GFP_KERNEL);\n'
-                  + indent + '\t\t\t\t\tkfree(_eq);\n'
-                  + indent + '\t\t\t\t}\n'
-                  + indent + '\t\t\t}\n'
                   + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
                   + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s buf=%.96s\\n",\n'
                   + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", kbuf);\n'
@@ -4179,6 +4136,7 @@ jobs:
           fi
 
       - name: Configure Kernel (full SUSFS features)
+        id: config
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -4845,6 +4803,93 @@ jobs:
             fi
           done
 
+      - name: 修复编译警告
+        working-directory: kernel
+        run: |
+          set -e
+          FOCALTECH_MAKEFILE="drivers/input/touchscreen/focaltech_touch/Makefile"
+          if [ -f "$FOCALTECH_MAKEFILE" ]; then
+            sed -i 's/^ \+/\t/' "$FOCALTECH_MAKEFILE"
+            echo "Fixed leading spaces in focaltech Makefile"
+          fi
+
+          for entry in \
+            "drivers/staging/qcacld-3.0:-Wno-format" \
+            "drivers/staging/qca-wifi-host-cmn:-Wno-format" \
+            "drivers/thermal:-Wno-fortify-source"; do
+            DIR="${entry%%:*}"
+            FLAG="${entry##*:}"
+            if [ -d "$DIR" ] && [ -f "$DIR/Makefile" ]; then
+              grep -q -- "$FLAG" "$DIR/Makefile" || echo "ccflags-y += $FLAG" >> "$DIR/Makefile"
+            fi
+          done
+      - name: Silence remaining vendor compiler warnings (5 sites, no behavior change)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+
+          echo "== 消除 5 处 vendor 编译警告（纯告警，无行为变更）=="
+          # 这些告警都来自新树（miyume）自带的 vendor 代码，不影响产物，但会淹没
+          # Build 日志。逐点做最小、语义等价的修改，每处带 slim60 幂等标记：
+          #   1) include/linux/blkdev.h：struct request 的 csd 只有 8 字节对齐，
+          #      而 smp_call_function_single_async() 形参是 call_single_data_t*
+          #      （typedef 带 __aligned(sizeof) = 32）→ -Walign-mismatch。
+          #      改用 typedef 版本后联合体对齐升到 32；字段名与调用点都不改。
+          #   2) drivers/android/hwui_mon.c：ret 在 checksum 早退路径上未初始化
+          #      就被 pr_err 打印（-Wsometimes-uninitialized）→ 初始化为 0。
+          #   3) drivers/clk/qcom/clk-rpmh.c：min(u32, int 字面量) 触发
+          #      -Wcompare-distinct-pointer-types → 字面量补 (u32)。
+          #   4) techpack/.../hfi_iris2.c：指针直接转 u32（-Wpointer-to-int-cast）
+          #      → 先经 unsigned long 再截断，低 32 位取值不变。
+          #   5) drivers/regulator/qpnp-lcdb-regulator.c：const void* 直接转 u8
+          #      （-Wvoid-pointer-to-int-cast）→ 同样先经 unsigned long。
+          python3 - <<'PYEOF'
+          def patch(path, anchor, repl, tag):
+              s = open(path, encoding='utf-8', errors='surrogateescape').read()
+              if tag in s:
+                  print('-- %s: already patched (idempotent)' % path)
+                  return
+              n = s.count(anchor)
+              if n != 1:
+                  print('::warning::%s: anchor hits=%d (expected 1) - skipped, warning stays' % (path, n))
+                  return
+              open(path, 'w', encoding='utf-8', errors='surrogateescape').write(s.replace(anchor, repl, 1))
+              print('-- %s: patched' % path)
+
+          patch('include/linux/blkdev.h',
+                '\tunion {\n\t\tstruct __call_single_data csd;\n\t\tu64 fifo_time;\n\t};\n',
+                '\tunion {\n\t\t/* slim60: call_single_data_t 携带 32 字节对齐，与\n\t\t * smp_call_function_single_async() 形参要求一致；\n\t\t * 裸 struct 在此只保证 8 字节（-Walign-mismatch）。 */\n\t\tcall_single_data_t csd;\n\t\tu64 fifo_time;\n\t};\n',
+                'slim60: call_single_data_t')
+
+          patch('drivers/android/hwui_mon.c',
+                '\tstruct path hwui_path;\n\tstruct inode *hwui_inode;\n\tint ret;\n',
+                '\tstruct path hwui_path;\n\tstruct inode *hwui_inode;\n\tint ret = 0; /* slim60: checksum 早退路径会读 ret */\n',
+                'slim60: checksum 早退路径会读 ret')
+
+          patch('drivers/clk/qcom/clk-rpmh.c',
+                '\tcmd_state = min(cmd_state, BCM_TCS_CMD_VOTE_MASK);\n',
+                '\t/* slim60: 字面量补 u32，避免 min() 两端类型不一致告警 */\n\tcmd_state = min(cmd_state, (u32)BCM_TCS_CMD_VOTE_MASK);\n',
+                'slim60: 字面量补 u32')
+
+          patch('techpack/video/msm/vidc/hfi_iris2.c',
+                '\t\t(u32)device->iface_q_table.align_virtual_addr, sid);\n',
+                '\t\t/* slim60: 指针先经 unsigned long 再截断，低 32 位取值不变 */\n\t\t(u32)(unsigned long)device->iface_q_table.align_virtual_addr, sid);\n',
+                'slim60: 指针先经 unsigned long')
+
+          patch('drivers/regulator/qpnp-lcdb-regulator.c',
+                '\tlcdb->subtype = (u8)of_device_get_match_data(&pdev->dev);\n',
+                '\t/* slim60: const void* 先经 unsigned long，避免 void-pointer-to-int 告警 */\n\tlcdb->subtype = (u8)(unsigned long)of_device_get_match_data(&pdev->dev);\n',
+                'slim60: const void* 先经 unsigned long')
+          PYEOF
+
+          N=0
+          for f in include/linux/blkdev.h drivers/android/hwui_mon.c \
+                   drivers/clk/qcom/clk-rpmh.c techpack/video/msm/vidc/hfi_iris2.c \
+                   drivers/regulator/qpnp-lcdb-regulator.c; do
+            if grep -q 'slim60' "$f"; then N=$((N + 1)); fi
+          done
+          echo "-- slim60: warning fixes present in $N/5 files"
+          [ "$N" -eq 5 ] || echo "::warning::only $N/5 warning fixes applied - see messages above"
       - name: Build Kernel
         id: build
         working-directory: kernel
@@ -4993,6 +5038,7 @@ jobs:
           fi
 
       - name: Package AnyKernel3
+        id: pack
         run: |
           set -e
           TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
@@ -5164,6 +5210,7 @@ jobs:
           echo "-- AK3 self-check ok: update-binary+Image.gz present, no .git; anykernel.sh devicecheck=0 (TWRP fix v5)"
 
       - name: Upload Artifact
+        id: upload
         uses: actions/upload-artifact@v6
         with:
           name: Star-SukiSU-Nova-Tech
@@ -5175,7 +5222,14 @@ jobs:
         working-directory: kernel
         env:
           JOB_STATUS: ${{ job.status }}
+          O_CHECKOUT: ${{ steps.checkout.outcome }}
+          O_KSU: ${{ steps.ksu.outcome }}
+          O_NOMOUNT: ${{ steps.nomount.outcome }}
+          O_NMCHECK: ${{ steps.nomount_check.outcome }}
+          O_CONFIG: ${{ steps.config.outcome }}
           O_BUILD: ${{ steps.build.outcome }}
+          O_PACK: ${{ steps.pack.outcome }}
+          O_UPLOAD: ${{ steps.upload.outcome }}
         shell: bash {0}
         run: |
           B="build.log"
@@ -5185,15 +5239,31 @@ jobs:
             cancelled) RES="CANCELADO" ;;
             *)         RES="FALLO" ;;
           esac
+          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
           {
             echo "===== SukiSU Nova Tech (Star) - informe de compilacion ====="
             echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
+            echo "Inicio (UTC): ${START_UTC:-n/d} | fin (UTC): $(date -u '+%F %T') | duracion: $((DUR/60)) min $((DUR%60)) s"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
             echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
             echo "Defconfig: ${{ env.DEFCONFIG_NAME }}"
             if [ -f out/include/config/kernel.release ]; then
               echo "KERNELRELEASE: $(cat out/include/config/kernel.release)"
             fi
+            echo
+            echo "--- Resultado por fase ---"
+            culprit=""
+            for s in CHECKOUT KSU NOMOUNT NMCHECK CONFIG BUILD PACK UPLOAD; do
+              v="O_$s"
+              printf '%-10s %s\n' "$s" "${!v:-n/d}"
+              if [ -z "$culprit" ] && [ "${!v}" = "failure" ]; then culprit="$s"; fi
+            done
+            [ "$JOB_STATUS" = "success" ] || echo "Primera fase con fallo: ${culprit:-(cancelado o sin determinar)}"
+            echo
+            echo "--- Componentes ---"
+            SOPT=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' out/.config 2>/dev/null || echo 0)
+            echo "SUSFS: $SOPT opciones CONFIG_KSU_SUSFS_* activas"
+            echo "NoMount integrado: ${NOMOUNT_APPLIED:-no (omitido o no verificado)}$( [ -d NoMount ] && echo " | $(git -C NoMount describe --tags --always 2>/dev/null)" )"
             echo
             if [ -f "$B" ]; then
               echo "--- Compilacion ---"
@@ -5202,6 +5272,7 @@ jobs:
               grep ' warning: ' "$B" | sed -nE 's/.*\[(-W[A-Za-z0-9=_+-]+)\]$/\1/p' | sort | uniq -c | sort -rn | head -n 12
               echo
               echo "SukiSU-Nova version detectada: $(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "$B" || echo 'no encontrada')"
+              echo "Avisos 'No such file' del make anidado: $(grep -c 'No such file or directory' "$B" || true)"
               echo "ccache:"
               grep -E 'cache hit|cache miss|Hits:|Misses:|Cacheable calls' "$B" | tail -n 6 || true
             else
@@ -5211,6 +5282,14 @@ jobs:
               echo
               echo "Image: $(stat -c %s out/arch/arm64/boot/Image) bytes"
             fi
+            ZIP=$(ls -1 ../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
+            if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
+              echo "ZIP: $(basename "$ZIP") | $(stat -c %s "$ZIP") bytes"
+              echo "sha256: $(sha256sum "$ZIP" | cut -d' ' -f1)"
+            fi
+            echo
+            echo "--- Archivos .rej (parches rechazados) ---"
+            find . -name '*.rej' -not -path './out/*' 2>/dev/null | head -n 30
             if [ "$JOB_STATUS" != "success" ] && [ -f "$B" ]; then
               echo
               echo "--- Errores detectados (max 60) ---"
@@ -5219,12 +5298,16 @@ jobs:
               echo "--- Ultimas 150 lineas de build.log ---"
               tail -n 150 "$B"
             fi
+            echo
+            echo "--- Recursos del runner ---"
+            df -h / | tail -n 2
+            free -h | head -n 2
           } > "$R" 2>&1
           {
             echo "### $RES - SukiSU Nova Tech (Star)"
             echo
             echo '```'
-            head -n 80 "$R"
+            head -n 90 "$R"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
