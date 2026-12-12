@@ -1,4 +1,4 @@
-name: "Build Kernel with SukiSU Nova (TechMaster👾️📱️)"
+name: "Build Kernel with SukiSU Nova"
 
 on:
   workflow_dispatch:
