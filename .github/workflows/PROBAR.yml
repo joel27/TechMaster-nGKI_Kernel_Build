@@ -1,4 +1,4 @@
-name: "Build Kernel with SukiSU Nova"
+name: "Build Kernel with SukiSU Nova (TechMaster👾️📱️)"
 
 on:
   workflow_dispatch:
@@ -1321,6 +1321,33 @@ jobs:
               '{\n'
               'return strstr(s, ":su:") != NULL;\n'
               '}\n'
+              '\n'
+              '/* slim60: neuter-and-defer. A hit used to return -EINVAL right\n'
+              ' * away; that early return is itself a timing oracle (Duck\n'
+              ' * ksu_types A/B: a recognized name answers measurably FASTER\n'
+              ' * than a genuinely unknown one, which pays the full real\n'
+              ' * parse before failing the same way). Instead, rewrite the\n'
+              ' * matched name to an equal-length, definitely-absent name\n'
+              ' * (first char after the leading colon -> X) directly inside\n'
+              ' * kbuf at the same offset the token occupies there, then let\n'
+              ' * the real parse below run on the rewritten buffer: it fails\n'
+              ' * via the exact same code path a genuinely-unknown type\n'
+              ' * takes, so hit and miss cost the same and look the same. */\n'
+              'static void slim60_ksu_type_neuter(const char *tok, char *kbuf_at)\n'
+              '{\n'
+              'static const char * const pats[] = {\n'
+              '":ksu:", ":ksu_file:", ":su_key:", ":su_file:", ":magisk:", ":magisk_file:",\n'
+              '};\n'
+              'int i;\n'
+              'char *m;\n'
+              'for (i = 0; i < ARRAY_SIZE(pats); i++) {\n'
+              'm = strstr(tok, pats[i]);\n'
+              'if (m) {\n'
+              'kbuf_at[(m - tok) + 1] = \'X\';\n'
+              'return;\n'
+              '}\n'
+              '}\n'
+              '}\n'
               '#endif\n'
               '\n'
           )
@@ -1402,10 +1429,10 @@ jobs:
                       + indent + '\t\t}\n'
                       + indent + '\t\ttbuf[tn] = \'\\0\';\n'
                       + indent + '\t\tif (slim58_has_ksu_type(tbuf)) {\n'
+                      + indent + '\t\t\tslim60_ksu_type_neuter(tbuf, kbuf + sp);\n'
                       + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
-                      + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s tcon=%s buf=%.96s\\n",\n'
+                      + indent + '\t\t\t\t"ksu_oracle: neuter uid=%u comm=%s node=%s tcon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", tbuf, kbuf);\n'
-                      + indent + '\t\t\treturn -EINVAL;\n'
                       + indent + '\t\t}\n'
                       + indent + '\t\tif (slim58_has_ksu_type(sbuf)) {\n'
                       + indent + '\t\t\tu32 csid = current_sid();\n'
@@ -1425,12 +1452,13 @@ jobs:
                       + indent + '\t\t\t\t\t"ksu_oracle: scon-pass uid=%u comm=%s node=%s scon=%s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf);\n'
                       + indent + '\t\t\t} else {\n'
+                      + indent + '\t\t\t\tslim60_ksu_type_neuter(sbuf, kbuf);\n'
                       + indent + '\t\t\t\tprintk_ratelimited(KERN_INFO\n'
-                      + indent + '\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s scon=%s buf=%.96s\\n",\n'
+                      + indent + '\t\t\t\t\t"ksu_oracle: neuter uid=%u comm=%s node=%s scon=%s buf=%.96s\\n",\n'
                       + indent + '\t\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", sbuf, kbuf);\n'
-                      + indent + '\t\t\t\treturn -EINVAL;\n'
                       + indent + '\t\t\t}\n'
                       + indent + '\t\t}\n'
+                      + indent + '\t\tmemcpy(buf, kbuf, kn);\n'
                       + indent + '\t}\n'
                       + indent + '}\n'
                       + '#endif\n'
@@ -1452,10 +1480,11 @@ jobs:
                   + indent + '\t\tmemcpy(kbuf, buf, kn);\n'
                   + indent + '\t\tkbuf[kn] = \'\\0\';\n'
                   + indent + '\t\tif (slim58_has_ksu_type(kbuf)) {\n'
+                  + indent + '\t\t\tslim60_ksu_type_neuter(kbuf, kbuf);\n'
                   + indent + '\t\t\tprintk_ratelimited(KERN_INFO\n'
-                  + indent + '\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=%s buf=%.96s\\n",\n'
+                  + indent + '\t\t\t\t"ksu_oracle: neuter uid=%u comm=%s node=%s buf=%.96s\\n",\n'
                   + indent + '\t\t\t\tcurrent_uid().val, current->comm, "' + node + '", kbuf);\n'
-                  + indent + '\t\t\treturn -EINVAL;\n'
+                  + indent + '\t\t\tmemcpy(buf, kbuf, kn);\n'
                   + indent + '\t\t}\n'
                   + indent + '\t}\n'
                   + indent + '}\n'
@@ -1482,7 +1511,8 @@ jobs:
                        'sel_write_member': 'SECURITY__COMPUTE_MEMBER',
                        'sel_write_validatetrans': 'SECURITY__VALIDATE_TRANS'}
           tcon_nodes = {'my_write_access', 'sel_write_create',
-                        'sel_write_relabel', 'sel_write_member'}
+                        'sel_write_relabel', 'sel_write_member',
+                        'sel_write_user'}
           vt_fn = 'sel_write_validatetrans'
 
           all_defs = {}
@@ -1535,17 +1565,46 @@ jobs:
               '\t\t\tchar kbuf[288];\n'
               '\t\t\tsize_t kn = count < sizeof(kbuf) - 1 ? count : sizeof(kbuf) - 1;\n'
               '\t\t\tif (!copy_from_user(kbuf, buf, kn)) {\n'
+              '\t\t\t\t/* slim60: ignored-tail fix. Stock parses this as\n'
+              '\t\t\t\t * "%u %s %s %hu" (seqno oldcon newcon tclass) - only\n'
+              '\t\t\t\t * oldcon/newcon can ever carry a type name, and\n'
+              '\t\t\t\t * anything past the 4th field is dead weight stock\n'
+              '\t\t\t\t * never reads. Scanning the whole buffer (as before)\n'
+              '\t\t\t\t * flags names stock would silently ignore - its own\n'
+              '\t\t\t\t * oracle. Extract exactly those two fields instead. */\n'
+              '\t\t\t\tchar oldcon[128], newcon[128];\n'
+              '\t\t\t\tsize_t i = 0, on = 0, nn = 0;\n'
               '\t\t\t\tkbuf[kn] = \'\\0\';\n'
-              '\t\t\t\tif (slim58_has_ksu_type(kbuf)) {\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] == \' \')\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] != \' \')\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] == \' \')\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] != \' \' && on < sizeof(oldcon) - 1) {\n'
+              '\t\t\t\t\toldcon[on] = kbuf[i];\n'
+              '\t\t\t\t\ton++;\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\t}\n'
+              '\t\t\t\toldcon[on] = \'\\0\';\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] == \' \')\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\twhile (i < kn && kbuf[i] != \' \' && nn < sizeof(newcon) - 1) {\n'
+              '\t\t\t\t\tnewcon[nn] = kbuf[i];\n'
+              '\t\t\t\t\tnn++;\n'
+              '\t\t\t\t\ti++;\n'
+              '\t\t\t\t}\n'
+              '\t\t\t\tnewcon[nn] = \'\\0\';\n'
+              '\t\t\t\tif (slim58_has_ksu_type(oldcon) || slim58_has_ksu_type(newcon)) {\n'
               '\t\t\t\t\tprintk_ratelimited(KERN_INFO\n'
-              '\t\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=validatetrans buf=%.96s\\n",\n'
-              '\t\t\t\t\t\tcurrent_uid().val, current->comm, kbuf);\n'
+              '\t\t\t\t\t\t"ksu_oracle: seal uid=%u comm=%s node=validatetrans oldcon=%s newcon=%s\\n",\n'
+              '\t\t\t\t\t\tcurrent_uid().val, current->comm, oldcon, newcon);\n'
               '\t\t\t\t\treturn -EINVAL;\n'
               '\t\t\t\t}\n'
-              '\t\t\t\tif (slim58_has_su_type(kbuf)) {\n'
+              '\t\t\t\tif (slim58_has_su_type(oldcon) || slim58_has_su_type(newcon)) {\n'
               '\t\t\t\t\tprintk_ratelimited(KERN_INFO\n'
-              '\t\t\t\t\t\t"ksu_oracle: vt-su uid=%u comm=%s buf=%.96s\\n",\n'
-              '\t\t\t\t\t\tcurrent_uid().val, current->comm, kbuf);\n'
+              '\t\t\t\t\t\t"ksu_oracle: vt-su uid=%u comm=%s oldcon=%s newcon=%s\\n",\n'
+              '\t\t\t\t\t\tcurrent_uid().val, current->comm, oldcon, newcon);\n'
               '\t\t\t\t\treturn -EACCES;\n'
               '\t\t\t\t}\n'
               '\t\t\t}\n'
@@ -1586,28 +1645,32 @@ jobs:
           s = s[:al + 1] + su_block + s[al + 1:]
 
           open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
-          print('selinuxfs.c: slim59.4 seals applied (stock-permission precheck on all 7 nodes BEFORE sealing; L1 tcon seal + L2 caller-domain-gated scon seal; whole-buffer context/user/validatetrans; su-deny; full ksu_oracle logging)')
+          print('selinuxfs.c: slim60 seals applied (stock-permission precheck on all 7 nodes BEFORE sealing; L1 tcon neuter-and-defer + L2 caller-domain-gated scon neuter-and-defer on access/create/relabel/member/user; whole-buffer neuter-and-defer on context; tail-safe oldcon/newcon seal + su-deny on validatetrans; su-deny on access; full ksu_oracle logging)')
           SLIM57SEAL_EOF
-          H=$(grep -c 'slim58_has_ksu_type' "$SF")
-          [ "$H" = "12" ] || { echo "::error::slim58_has_ksu_type references=$H (expected 12: 1 def + 4 tcon seals + 4 scon seals + 2 whole-buffer seals + 1 validatetrans)"; exit 1; }
+          H=$(grep -o 'slim58_has_ksu_type' "$SF" | wc -l)
+          [ "$H" = "14" ] || { echo "::error::slim58_has_ksu_type references=$H (expected 14: 1 def + 5 tcon seals + 5 scon seals + 1 whole-buffer seal + 2 validatetrans oldcon/newcon)"; exit 1; }
           PC=$(grep -c 'slim59.4: stock-permission precheck' "$SF")
           [ "$PC" = "7" ] || { echo "::error::stock-permission precheck blocks=$PC (expected 7: access/context/user/create/relabel/member/validatetrans)"; exit 1; }
           PD=$(grep -c 'precheck-deny' "$SF")
           [ "$PD" = "7" ] || { echo "::error::precheck-deny log lines=$PD (expected 7)"; exit 1; }
           SU=$(grep -o 'slim58_has_su_type' "$SF" | wc -l)
-          [ "$SU" = "4" ] || { echo "::error::slim58_has_su_type occurrences=$SU (expected 4: 1 def + 2 sel_write_access(scon+tcon, same line) + 1 validatetrans)"; exit 1; }
+          [ "$SU" = "5" ] || { echo "::error::slim58_has_su_type occurrences=$SU (expected 5: 1 def + 2 sel_write_access(scon+tcon, same line) + 2 validatetrans oldcon/newcon)"; exit 1; }
           T=$(grep -c 'tbuf\[tn\] = ' "$SF")
-          [ "$T" = "8" ] || { echo "::error::tcon extraction lines=$T (expected 8: 2 per tcon seal x 4 nodes access/create/relabel/member)"; exit 1; }
+          [ "$T" = "10" ] || { echo "::error::tcon extraction lines=$T (expected 10: 2 per tcon seal x 5 nodes access/create/relabel/member/user)"; exit 1; }
           S=$(grep -c 'sbuf\[tn\] = ' "$SF")
-          [ "$S" = "8" ] || { echo "::error::scon extraction lines=$S (expected 8: 2 per scon check x 4 nodes)"; exit 1; }
+          [ "$S" = "10" ] || { echo "::error::scon extraction lines=$S (expected 10: 2 per scon check x 5 nodes)"; exit 1; }
           G=$(grep -c 'security_sid_to_context(&selinux_state, csid' "$SF")
-          [ "$G" = "4" ] || { echo "::error::caller-domain gate calls=$G (expected 4)"; exit 1; }
+          [ "$G" = "5" ] || { echo "::error::caller-domain gate calls=$G (expected 5)"; exit 1; }
           P=$(grep -c 'ksu_oracle: scon-pass' "$SF")
-          [ "$P" = "4" ] || { echo "::error::scon-pass log sites=$P (expected 4)"; exit 1; }
+          [ "$P" = "5" ] || { echo "::error::scon-pass log sites=$P (expected 5)"; exit 1; }
           A=$(grep -c 'avd.allowed = 0' "$SF")
           [ "$A" = "1" ] || { echo "::error::avd.allowed=0 blocks=$A (expected 1: su-deny)"; exit 1; }
           B=$(grep -c 'slim58: avc-oracle entry-node seal' "$SF" || true)
           [ "$B" = "1" ] || { echo "::error::slim57 helper comment blocks=$B (expected 1)"; exit 1; }
+          NT=$(grep -c 'slim60_ksu_type_neuter(' "$SF" || true)
+          [ "$NT" = "12" ] || { echo "::error::slim60 neuter call sites=$NT (expected 12: 1 def + 2 per tcon node x 5 + 1 whole-buffer)"; exit 1; }
+          MB=$(grep -c 'memcpy(buf, kbuf, kn);' "$SF" || true)
+          [ "$MB" = "6" ] || { echo "::error::slim60 write-back sites=$MB (expected 6: 5 tcon nodes + 1 whole-buffer)"; exit 1; }
           U=$(grep -c 'current_uid().val >= 10000' "$SF" || true)
           echo "-- slim59.3: v13 probe all faces clean yet chunqiu still red -> closed the last seal blind spot: scon=live-only + stock-tcon queries PASSED the 59.2 seal and returned a live DECISION (stock: -EINVAL unknown source type) - invisible in dmesg. Fix = layer-2 seal: when the 1st token (scon) carries a live-only type, gate by the CALLER's own SELinux domain (init/servicemanager/ksu/su pass = KSU bootstrap chain, everyone else incl. uid-0 app_zygote detector gets stock -EINVAL). Baseline proof: healthy slim58 already sealed every uid>=10000 caller"
           echo "-- slim59.3 verdict protocol: boot -> LSPosed + superuser page must stay healthy (scon-pass lines visible for init at boot) -> chunqiu retest -> dmesg | grep ksu_oracle"
@@ -4844,7 +4907,11 @@ jobs:
           #   5) drivers/regulator/qpnp-lcdb-regulator.c：const void* 直接转 u8
           #      （-Wvoid-pointer-to-int-cast）→ 同样先经 unsigned long。
           python3 - <<'PYEOF'
+          import os
           def patch(path, anchor, repl, tag):
+              if not os.path.isfile(path):
+                  print('::warning::%s: file not found - skipped (not present in this tree)' % path)
+                  return
               s = open(path, encoding='utf-8', errors='surrogateescape').read()
               if tag in s:
                   print('-- %s: already patched (idempotent)' % path)
