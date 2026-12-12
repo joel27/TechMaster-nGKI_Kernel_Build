@@ -130,7 +130,7 @@ on:
 env:
   KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
   KERNEL_BRANCH: dynamic-v2
-  KERNEL_COMMIT_PIN: "162be54b"
+  KERNEL_COMMIT_PIN: "b2962ad"
   DEFCONFIG_NAME: vendor/star_defconfig
   DEVICE_CODENAME: star
   OUTPUT_DIR: out
