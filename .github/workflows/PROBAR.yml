@@ -136,7 +136,7 @@ env:
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
   KERNEL_DIR: ${{ github.workspace }}/kernel
-  SUKISU_REPO: https://github.com/joel27/SukiSU-Nova.git
+  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
   SUKISU_BRANCH: builtin-new
   NOMOUNT_SETUP_URL: "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
   NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
