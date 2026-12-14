@@ -136,13 +136,13 @@ env:
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
   KERNEL_DIR: ${{ github.workspace }}/kernel
-  SUKISU_REPO: https://github.com/SukiSU-Nova/SukiSU-Nova.git
-  SUKISU_BRANCH: builtin
+  SUKISU_REPO: https://github.com/joel27/SukiSU-Nova.git
+  SUKISU_BRANCH: builtin-new
   NOMOUNT_SETUP_URL: "https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh"
   NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
   NOMOUNT_REF: ${{ inputs.nomount_ref }}
   NOMOUNT_REQUIRED: ${{ inputs.nomount_required }}
-  SUKISU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
+  SUKISU_PIN: 5a3ec4145059ed2c4f22c70a16a28a616e104c33
 
 concurrency:
   group: ${{ github.workflow }}
@@ -309,7 +309,7 @@ jobs:
           echo "== Limpiando arbol del kernel =="
           make mrproper >/dev/null 2>&1 || true
 
-          echo "== Obteniendo SukiSU-Nova (builtin) y configurando drivers/kernelsu =="
+          echo "== Obteniendo SukiSU-Nova (builtin-new) y configurando drivers/kernelsu =="
           rm -rf SukiSU_src KernelSU drivers/kernelsu drivers/KernelSU
           git clone --filter=blob:none --no-checkout -b "${{ env.SUKISU_BRANCH }}" "${{ env.SUKISU_REPO }}" SukiSU_src
           git -C SukiSU_src fetch --depth=1 origin "${{ env.SUKISU_PIN }}" \
@@ -352,7 +352,7 @@ jobs:
           grep -q 'CONFIG_KSU_SUSFS' fs/stat.c || { echo "::error::fs/stat.c lacks KSU_SUSFS hooks"; exit 1; }
           echo "-- kernel-side SUSFS hooks verified (no kernel patching needed)"
 
-          echo "== Adaptacion builtin para 5.4: omitiendo cabecera static_call =="
+          echo "== Adaptacion builtin-new para 5.4: omitiendo cabecera static_call =="
           KIH="SukiSU_src/kernel/kernel_includes.h"
           test -f "$KIH" || { echo "::error::kernel_includes.h not found"; exit 1; }
           if ! grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
@@ -362,10 +362,10 @@ jobs:
             || { echo "::error::static_call.h version guard patch failed"; exit 1; }
           echo "-- static_call.h guarded for pre-5.10 kernels"
 
-          echo "== Adaptacion builtin para 5.4: ksu_su_compat_enabled como clave estatica =="
+          echo "== Adaptacion builtin-new para 5.4: ksu_su_compat_enabled como clave estatica =="
           SUC="SukiSU_src/kernel/feature/sucompat.c"
           SUCH="SukiSU_src/kernel/feature/sucompat.h"
-          test -f "$SUC" && test -f "$SUCH" || { echo "::error::builtin sucompat sources not found"; exit 1; }
+          test -f "$SUC" && test -f "$SUCH" || { echo "::error::builtin-new sucompat sources not found"; exit 1; }
           sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
           sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
           sed -i 's|^    ksu_su_compat_enabled = enable;$|    if (enable) static_branch_enable(\&ksu_su_compat_enabled); else static_branch_disable(\&ksu_su_compat_enabled);|' "$SUC"
@@ -384,7 +384,7 @@ jobs:
             || { echo "::error::stale bool definition remains in sucompat.c"; exit 1; }
           echo "-- ksu_su_compat_enabled now a real static key (matches kernel-side static_branch consumers)"
 
-          echo "== Adaptacion builtin para 5.4: parche strncpy_from_user_nofault en event.c =="
+          echo "== Adaptacion builtin-new para 5.4: parche strncpy_from_user_nofault en event.c =="
           EVENT="SukiSU_src/kernel/sulog/event.c"
           test -f "$EVENT" || { echo "::error::sulog/event.c not found"; exit 1; }
           grep -q '#include <linux/uaccess.h>' "$EVENT" || \
@@ -399,7 +399,7 @@ jobs:
 
           REBOOT_GATE="${{ inputs.reboot_gate || 'false' }}"
           if [ "$REBOOT_GATE" = "true" ]; then
-          echo "== Endurecimiento builtin: compuerta de llamador en sys_reboot supercall fd =="
+          echo "== Endurecimiento builtin-new: compuerta de llamador en sys_reboot supercall fd =="
           DIS="SukiSU_src/kernel/supercall/dispatch.c"
           test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
           python3 - "$DIS" <<'PYREBOOT_EOF'
@@ -450,7 +450,7 @@ jobs:
             cat >> "$SVC" <<'KSU_SVCCOMPAT_EOF'
 
           /* ksu vendor selinux_hide compat vendor selinuxfs.c/hooks.c BakaSU 
-          * SukiSU builtin 5.4 >=5.10 
+          * SukiSU builtin-new 5.4 >=5.10 
           * fake_state sus_type perl 
           * extern include cache.h __read_mostly 
            * jump_label.h（DEFINE_STATIC_KEY_FALSE）、mm.h（alloc_page/page_address）；
@@ -4278,7 +4278,7 @@ jobs:
           echo "== defconfig =="
           make O=out ARCH=arm64 "${{ env.DEFCONFIG_NAME }}"
 
-          echo "== SukiSU-Ultra builtin SUSFS =="
+          echo "== SukiSU-Ultra builtin-new SUSFS =="
           scripts/config --file out/.config \
             --enable  KSU \
             --enable  KSU_SUSFS \
@@ -5455,14 +5455,14 @@ jobs:
           - **slim57 run#6 slim42/46 TWRP "Updater ended with ERROR: 1"** = anykernel.sh do.devicecheck=1 TWRP A12 TWRP getprop / ro.product.device → abort("Unsupported Device!") BOOTMODE=true props 2026-11-24 bakasu-modern v5 slim do.devicecheck=0 + AK3 update-binary/Image.gz .git ** run#5 **
           - **slim57 slim56 su ** slim56 root supercall su + su shell /data/adb/modules = su slim56 string_to_context_struct setprocattr su uid>=10000 su- context setexeccon/setcon -EINVAL slim54 ksu_selinux_hide_running false ① slim56 setprocattr/create/relabel/member stock su ② selinuxfs.c oracle my_write_access=access my_write_context=context sel_write_user=user uid>=10000 + ":ksu:"/":ksu_file:"/":su:"/":su_file:"/":magisk:"/":magisk_file:" → -EINVAL system_app ③setprocattr su = setcon type stock -EINVAL MAC EACCES access slim58 ** su → detected access -EINVAL **
           - **slim56 avc oracle string_to_context_struct detected selinux_hide slim57 selinuxfs ** slim55 ①live/stock policy diff dump stock MIUI `allow app_zygote selinuxfs:file { read,write,open,... }` live stock KSU → app_zygote /sys/fs/selinux/access policydb avc ②vendor susfs v2.3.0 my_write_access/my_write_context `ksu_selinux_hide_running` SukiSU Nova feature/selinux_hide.c false → SELinux app sel_write_access slim54 susfs ③ policydb SukiSU rules.c ksu permissive /ksu_file allow domain ksu_file:* ALL 108 → tcontext=ksu_file stock type -EINVAL 
-          - **slim55 reboot supercall oracle detected ** SukiSU Nova builtin pin 4bec532 SukiSU_src/kernel/supercall/dispatch.c ksu_handle_sys_reboot SUSFS reboot(0xDEADBEEF, 0xCAFEBABE, ...) fd uid/ app 0 KSU fd stock root reboot() ns_capable -EPERM builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow stock root 100% detected KernelSU Root Root v9 prctl EINVAL BakaSU supercall reboot() prctl SukiSU Nova builtin SukiSU_src/kernel/supercall/dispatch.c KernelSU/kernel/supercall.c dispatch.c KSU_INSTALL_MAGIC2 root ksu_manager_uid_authorized return -EINVAL → kernel/reboot.c orig_flow stock ns_capable -EPERM errno fd builtin SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow reboot_gate true Integrate slim55 reboot_gate=false manager uid ksud root \n - **slim54 avc oracle detected hacker native check ** libselinux API avc oracle open policy "hook " ksud sepolicy patch /sys/fs/selinux/load → policydb ksu/ksu_file type stock type → context -EINVAL avc_has_perm(untrusted_app, ksu_file, file, read) KSU allow/deny slim19 susfs_string_to_context_struct uid>=10000 access/context/setprocattr type KSU ksu/ksu_file/su/su_file/magisk/magisk_file → goto out → -EINVAL stock "type " root uid 0 susfs ksud libsepol patch su sid MIUI user build stock policy type SukiSU root supercall libselinux root app `echo "u:r:untrusted_app:s0 u:r:ksu_file:s0 file read" > /sys/fs/selinux/access` -EINVAL foo type policy slim20 
+          - **slim55 reboot supercall oracle detected ** SukiSU Nova builtin-new pin 4bec532 SukiSU_src/kernel/supercall/dispatch.c ksu_handle_sys_reboot SUSFS reboot(0xDEADBEEF, 0xCAFEBABE, ...) fd uid/ app 0 KSU fd stock root reboot() ns_capable -EPERM builtin-new SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow stock root 100% detected KernelSU Root Root v9 prctl EINVAL BakaSU supercall reboot() prctl SukiSU Nova builtin-new SukiSU_src/kernel/supercall/dispatch.c KernelSU/kernel/supercall.c dispatch.c KSU_INSTALL_MAGIC2 root ksu_manager_uid_authorized return -EINVAL → kernel/reboot.c orig_flow stock ns_capable -EPERM errno fd builtin-new SUSFS uid!=0 → return 0 root magic2 -EINVAL → orig_flow reboot_gate true Integrate slim55 reboot_gate=false manager uid ksud root \n - **slim54 avc oracle detected hacker native check ** libselinux API avc oracle open policy "hook " ksud sepolicy patch /sys/fs/selinux/load → policydb ksu/ksu_file type stock type → context -EINVAL avc_has_perm(untrusted_app, ksu_file, file, read) KSU allow/deny slim19 susfs_string_to_context_struct uid>=10000 access/context/setprocattr type KSU ksu/ksu_file/su/su_file/magisk/magisk_file → goto out → -EINVAL stock "type " root uid 0 susfs ksud libsepol patch su sid MIUI user build stock policy type SukiSU root supercall libselinux root app `echo "u:r:untrusted_app:s0 u:r:ksu_file:s0 file read" > /sys/fs/selinux/access` -EINVAL foo type policy slim20 
           - **slim53 /data/adb stock detected ** chunqiu_timing_audit v11 app uid 10331 sus_path ** ** /data/adb/ksu statx 49.4ns ≈ 43.3ns ** ** root EACCES+221.8ns stock /data/adb ENOENT+~43ns errno EACCES≠ENOENT 5 root detected stock fs/namei.c filename_lookup stat/statx/newfstatat/faccessat/user_path fs/open.c do_sys_open open/openat root /data/adb{,/*} putname -ENOENT ≈40ns errno+ root uid 0 statx:newfstatat ratio 0.9 → slim45/46/52 
           - **slim52 /data/local ino stat + getdents ** slim51 stat /data/local/tmp 5680 slim50 stat /data/local 1893309 ls -ai /data d_ino 1893375 slim50 vfs_statx fd open(O_PATH)+fstat vfs_statx_fd getdents inode ① fs/stat.c vfs_statx vfs_getattr security stat/statx/newfstatat/fstat/O_PATH+fstat /data/local→5679 /data/local/tmp→5680 ② fs/readdir.c iterate_dir dir_context actor getdents/getdents64/compat/ stat slim45/46 statx `stat /data/local` 5679 `stat /data/local/tmp` 5680 `ls -ai /data` local d_ino 5679
           - **slim51 /proc/sys/kernel stock root detected ** root adb shell su readdir /proc/sys/kernel proc_view_mask / proc_view_uid_mask stock Root fs/proc/proc_sysctl.c ① proc_sys_lookup root -ENOENT stock ② readdir root stock root uid 0 / CAP_SYS_ADMIN root `ls /proc/sys/kernel | grep proc_view` su 
           - **slim50 /data/local/tmp inode stock Suspicious Surroundings (b) ** (b) "ino=1893375" /data/local/tmp f2fs inode stat stock 5680 userdata → inode vfs_statx vfs_getattr path_put stat->ino=5680 5.4 stat/statx/newfstatat vfs_statx statx:newfstatat `stat /data/local/tmp` ino 5680 Susfs kstat path=/data/local/tmp ino=5680
           - **slim49 slim48 ** uname -v Mar 2023 SukiSU /proc/version Oct 2026 stock uts KBUILD_BUILD_TIMESTAMP Mon Mar 20 12:57:12 UTC 2023 + Tampered kernel CI Image linux_banner release ** uname **
           - **slim46 /proc/config.gz "KernelSU" ** slim44 `zcat /proc/config.gz | grep -i ksu` 3 2 Kconfig .config "# KernelSU - SUSFS" / "# end of KernelSU - SUSFS" IKCONFIG root slim12 ① KernelSU/kernelsu/SukiSU/sukisu/SUSFS/susfs ② `grep -iwE 'ksu|kernelsu|sukisu|susfs'` -i stock CHECKSUM ksu /proc/config.gz stock 0 
-          - **slim45 statx manual hook ** 4.6.4 detected = " KernelSU " newfstatat : statx > 1.2 SukiSU builtin hook manual hook fs/stat.c newfstatat ksu_handle_stat static_branch statx → newfstatat hook statx vfs_statx flag→flags → statx su → ~1.0 KernelSU CI SukiSU builtin builtin chunqiu-timing-audit.sh 
+          - **slim45 statx manual hook ** 4.6.4 detected = " KernelSU " newfstatat : statx > 1.2 SukiSU builtin-new hook manual hook fs/stat.c newfstatat ksu_handle_stat static_branch statx → newfstatat hook statx vfs_statx flag→flags → statx su → ~1.0 KernelSU CI SukiSU builtin-new builtin-new chunqiu-timing-audit.sh 
           - **slim45 slim44 bit0 ** camouflage 81 → 80 detected " " " " bit0 40% bit0 `echo 81 > /proc/sys/kernel/proc_view_mask` 
           - **slim43/44 ** uid ioprio -ESRCH + Tampered kernel uid getpriority/ioprio uid -ESRCH uid 24 uid 
           - slim41 bit6 ioprio kallsyms ksu→kxu / susfs→suxfs 0 comm+cmdline slim34/35/36 mode 80 bit4 cmdline + bit6 ioprio gh CLI Release
