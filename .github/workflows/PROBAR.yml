@@ -261,45 +261,7 @@ jobs:
             cat >> "$SVC" <<'KSU_SVCCOMPAT_EOF'
 
           bool ksu_selinux_hide_enabled __read_mostly = false;
-          bool ksu_selinux_hide_running __read_mostly = false;
-          DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
-          struct page *fake_status = NULL;
           struct mutex *ksu_selinux_status_lock = NULL;
-
-          void initialize_fake_status(void)
-          {
-          	struct selinux_kernel_status *fake, *real = NULL;
-          	struct page *new_page;
-
-          	if (fake_status)
-          		return;
-          	if (!selinux_state.ss)
-          		return;
-          	if (selinux_state.ss->status_page)
-          		real = page_address(selinux_state.ss->status_page);
-          	new_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-          	if (!new_page)
-          		return;
-          	fake = page_address(new_page);
-          	fake->version = real ? real->version : SELINUX_KERNEL_STATUS_VERSION;
-          	fake->sequence = 0;
-          	fake->enforcing = 1;
-          	fake->policyload = 0;
-          	fake->deny_unknown = real ? real->deny_unknown : 1;
-          	fake_status = new_page;
-          }
-
-          static int __init ksu_fake_status_init(void)
-          {
-          	static_key_enable(&fake_status_initialize_key.key);
-          	initialize_fake_status();
-          	if (fake_status) {
-          		ksu_selinux_hide_enabled = true;
-          		ksu_selinux_hide_running = true;
-          	}
-          	return 0;
-          }
-          late_initcall(ksu_fake_status_init);
           KSU_SVCCOMPAT_EOF
           fi
 
@@ -311,6 +273,7 @@ jobs:
 
           struct st_susfs_sus_type_hlist {
           	struct hlist_node node;
+          	u32 type_value;
           };
 
           int susfs_add_sus_type(const char *secctx, u32 type_value)
@@ -321,16 +284,19 @@ jobs:
 
           	mutex_lock(&susfs_mutex_lock_sus_type);
           	hash_for_each_possible_safe(SUS_TYPE_HLIST, tmp_entry, tmp_hlist_node, node, type_value) {
-          		SUSFS_LOGE("secctx '%s', type_value '%u', was added before already\n",
-          			   secctx, type_value);
-          		err = -EINVAL;
-          		goto unlock;
+          		if (tmp_entry->type_value == type_value) {
+          			SUSFS_LOGE("secctx '%s', type_value '%u', was added before already\n",
+          				   secctx, type_value);
+          			err = -EINVAL;
+          			goto unlock;
+          		}
           	}
           	new_entry = kzalloc(sizeof(struct st_susfs_sus_type_hlist), GFP_KERNEL);
           	if (!new_entry) {
           		err = -ENOMEM;
           		goto unlock;
           	}
+          	new_entry->type_value = type_value;
           	hash_add_rcu(SUS_TYPE_HLIST, &new_entry->node, type_value);
           	SUSFS_LOGI("secctx '%s', type '%u', has been added to SUS_TYPE_HLIST\n",
           		   secctx, type_value);
@@ -344,7 +310,8 @@ jobs:
           	struct st_susfs_sus_type_hlist *entry = NULL;
 
           	hash_for_each_possible_rcu(SUS_TYPE_HLIST, entry, node, type_value) {
-          		return true;
+          		if (entry->type_value == type_value)
+          			return true;
           	}
           	return false;
           }
