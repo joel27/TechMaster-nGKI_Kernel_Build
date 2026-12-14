@@ -323,7 +323,7 @@ jobs:
             exit 1
           fi
           echo "SukiSU Nova: $(git -C SukiSU_src log -1 --format='%h %s')"
-          grep -Eq '^KSU_PACKAGE_NAME[[:space:]]*\?=[[:space:]]*com\.sukisu\.nova$' SukiSU_src/kernel/Makefile \
+          grep -Eq '^KSU_PACKAGE_NAME[[:space:]]*(\?=|:=)[[:space:]]*com\.sukisu\.nova$' SukiSU_src/kernel/Makefile \
             || { echo "::error::pinned SukiSU is not the Nova line"; exit 1; }
           echo "-- Nova line verified (com.sukisu.nova / VERSION_BASE 30000)"
           ln -sfn ../SukiSU_src/kernel drivers/kernelsu
