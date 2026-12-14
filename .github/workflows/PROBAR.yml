@@ -1096,10 +1096,12 @@ jobs:
           NOW=$(date +%s)
           DUR=$(( NOW - ${T0:-$NOW} ))
           {
+          SHORT_PIN=$(printf '%.8s' "${{ env.SUKISU_PIN }}")
+          {
             echo "===== RESUMEN BUILD SUKISU NOVA ====="
             echo "Inicio (UTC): ${START_UTC:-n/d} | Fin (UTC): $(date -u '+%F %T') | Duracion: $((DUR/60))m $((DUR%60))s"
             echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (${{ env.KERNEL_COMMIT_PIN }})"
-            echo "SukiSU Nova: ${{ env.SUKISU_BRANCH }} (${{ env.SUKISU_PIN:0:8 }}) | NoMount aplicado: ${NOMOUNT_APPLIED:-false}"
+            echo "SukiSU Nova: ${{ env.SUKISU_BRANCH }} ($SHORT_PIN) | NoMount aplicado: ${NOMOUNT_APPLIED:-false}"
             echo
             [ -f "$STEPS_LOG" ] && cat "$STEPS_LOG"
             echo
