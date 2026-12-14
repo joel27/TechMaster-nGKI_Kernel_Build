@@ -50,6 +50,8 @@ env:
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
   KERNEL_DIR: ${{ github.workspace }}/kernel
+  LOG_DIR: ${{ github.workspace }}/logs
+  STEPS_LOG: ${{ github.workspace }}/logs/steps-timeline.log
   SUKISU_REPO: https://github.com/joel27/SukiSU-Nova.git
   SUKISU_BRANCH: builtin-new
   SUKISU_PIN: 5a3ec4145059ed2c4f22c70a16a28a616e104c33
@@ -72,8 +74,19 @@ jobs:
       - name: Mark build start time
         shell: bash
         run: |
-          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
-          echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
+          T0=$(date +%s)
+          START_UTC=$(date -u '+%F %T')
+          mkdir -p "$LOG_DIR"
+          {
+            echo "T0=$T0"
+            echo "START_UTC=$START_UTC"
+          } >> "$GITHUB_ENV"
+          {
+            echo "===== TIMELINE DE PASOS (UTC) ====="
+            printf "%-21s | %-36s | %s\n" "HORA INICIO (UTC)" "PASO" "DETALLE"
+            echo "----------------------+--------------------------------------+-------------------------"
+            printf "%-21s | %-36s | %s\n" "$START_UTC" "Mark build start time" "branch=$KERNEL_BRANCH pin=$KERNEL_COMMIT_PIN"
+          } > "$STEPS_LOG"
 
       - name: Checkout Kernel Source
         id: checkout
@@ -88,6 +101,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Verify Kernel Commit & Clean" "pin=$KERNEL_COMMIT_PIN" >> "$STEPS_LOG"
           git reset --hard HEAD
           git clean -fdx
           SHORT_SHA=$(git rev-parse --short=8 HEAD)
@@ -101,6 +115,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Enforce cpufreq init order" "qcom-cpufreq-hw.c" >> "$STEPS_LOG"
           echo "== Forzar orden de registro en qcom-cpufreq-hw.c (cpufreq_register_driver primero)"
           python3 - <<'PYEOF'
           import sys
@@ -136,6 +151,7 @@ jobs:
       - name: Install Build Dependencies
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Install Build Dependencies" "apt-get" >> "$STEPS_LOG"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev \
@@ -163,6 +179,7 @@ jobs:
         if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Download Clang 16.0.6" "ZyCromerZ" >> "$STEPS_LOG"
           mkdir -p "${{ env.CLANG_DIR }}"
           curl -fL --retry 3 -o /tmp/clang.tar.gz \
             https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
@@ -179,6 +196,7 @@ jobs:
       - name: Verify Clang
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Verify Clang" "bin/clang" >> "$STEPS_LOG"
           test -x "${{ env.CLANG_DIR }}/bin/clang" || { echo "::error::clang no encontrado"; exit 1; }
           "${{ env.CLANG_DIR }}/bin/clang" --version
 
@@ -187,6 +205,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Integrate SukiSU-Nova" "pin=${SUKISU_PIN:0:8}" >> "$STEPS_LOG"
           export ARCH=arm64
           export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
           export LLVM=1 LLVM_IAS=1 \
@@ -254,6 +273,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Compatibilidad SELinux / SUSFS" "services.c + susfs.c" >> "$STEPS_LOG"
           SVC="security/selinux/ss/services.c"
           test -f "$SVC" || { echo "::error::security/selinux/ss/services.c not found"; exit 1; }
 
@@ -598,6 +618,7 @@ jobs:
         continue-on-error: true
         working-directory: kernel
         run: |
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Integrate NoMount" "ref=${NOMOUNT_REF:-default}" >> "$STEPS_LOG"
           echo "== Integrando NoMount (maxsteeel/nomount) =="
           git diff --binary --ignore-submodules=all > "$RUNNER_TEMP/pre-nomount.patch"
           git ls-files -o --exclude-standard | LC_ALL=C sort > "$RUNNER_TEMP/pre-nomount.untracked"
@@ -620,6 +641,7 @@ jobs:
           NM_OUTCOME: ${{ steps.nomount.outcome }}
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Verify NoMount" "outcome=$NM_OUTCOME" >> "$STEPS_LOG"
           rej=$(find . -path ./out -prune -o \( -name '*.rej' -o -name '*.orig' \) -print | head -n 50)
           bad=0
           [ "$NM_OUTCOME" = "success" ] || bad=1
@@ -648,6 +670,7 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Configure Kernel" "defconfig=$DEFCONFIG_NAME" >> "$STEPS_LOG"
           export ARCH=arm64
           export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
           export LLVM=1 LLVM_IAS=1 \
@@ -662,7 +685,8 @@ jobs:
           for sym in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                      KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
-                     KSU_SUSFS_SUS_MAP PSTORE PSTORE_RAM PSTORE_CONSOLE; do
+                     KSU_SUSFS_SUS_MAP KSU_SUSFS_ENABLE_LOG KSU_SUSFS_PRIORITY_UID_FILTER \
+                     PSTORE PSTORE_RAM PSTORE_CONSOLE; do
             echo "CONFIG_${sym}=y" >> "$DEFCONFIG_PATH"
           done
 
@@ -675,15 +699,15 @@ jobs:
             --enable  KSU_SUSFS_SUS_MOUNT \
             --enable  KSU_SUSFS_SUS_KSTAT \
             --enable  KSU_SUSFS_SPOOF_UNAME \
-            --disable KSU_SUSFS_ENABLE_LOG \
+            --enable  KSU_SUSFS_ENABLE_LOG \
             --enable  KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
             --enable  KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
             --enable  KSU_SUSFS_OPEN_REDIRECT \
             --enable  KSU_SUSFS_SUS_MAP \
+            --enable  KSU_SUSFS_PRIORITY_UID_FILTER \
             --enable  PSTORE \
             --enable  PSTORE_RAM \
             --enable  PSTORE_CONSOLE \
-            --disable KSU_SUSFS_PRIORITY_UID_FILTER \
             --disable KPM \
             --disable KSU_DEBUG \
             --enable  KALLSYMS_ALL \
@@ -712,9 +736,10 @@ jobs:
           make O=out ARCH=arm64 olddefconfig
 
           for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
-                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                      KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
-                     KSU_SUSFS_SUS_MAP PSTORE PSTORE_RAM PSTORE_CONSOLE; do
+                     KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER \
+                     PSTORE PSTORE_RAM PSTORE_CONSOLE; do
             grep -q "^CONFIG_${sym}=y" out/.config || { echo "::error::CONFIG_${sym} not enabled"; exit 1; }
           done
 
@@ -723,6 +748,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Vendor tree compatibility fixes" "python3 + makefiles" >> "$STEPS_LOG"
           python3 - <<'PYEOF'
           import os, re, sys
 
@@ -736,7 +762,6 @@ jobs:
                       s = s[:idx] + pragma + s[idx:]
                       open(path, "w").write(s)
 
-          # mi_dsi_panel.c
           p = "techpack/display/msm/mi_disp/mi_dsi_panel.c"
           if os.path.exists(p):
               s = open(p).read()
@@ -755,7 +780,6 @@ jobs:
                   open(p, "w").write(s.replace(old, new, 1))
               add_pragma(p, '#pragma clang diagnostic ignored "-Wmisleading-indentation"\n')
 
-          # bootinfo.c
           p = "techpack/bootinfo/bootinfo.c"
           if os.path.exists(p):
               s = open(p).read()
@@ -767,12 +791,10 @@ jobs:
               open(p, "w").write(s)
               add_pragma(p, '#pragma clang diagnostic ignored "-Wunused-result"\n')
 
-          # cam_flash_core.c
           p = "techpack/camera_star/drivers/cam_sensor_module/cam_flash/cam_flash_core.c"
           if os.path.exists(p):
               add_pragma(p, '#pragma clang diagnostic ignored "-Wmisleading-indentation"\n')
 
-          # tcp_output.c
           p = "net/ipv4/tcp_output.c"
           if os.path.exists(p):
               s = open(p).read()
@@ -781,7 +803,6 @@ jobs:
               if s.count(old) == 1:
                   open(p, "w").write(s.replace(old, new, 1))
 
-          # 8250_pci.c
           p = "drivers/tty/serial/8250/8250_pci.c"
           if os.path.exists(p):
               s = open(p).read()
@@ -789,14 +810,12 @@ jobs:
               if "#undef PCI_VENDOR_ID_ASIX" not in s and len(pat.findall(s)) == 1:
                   open(p, "w").write(pat.sub("#undef PCI_VENDOR_ID_ASIX\n\\g<0>", s, count=1))
 
-          # parser_api.c
           p = "drivers/staging/qcacld-3.0/core/mac/src/sys/legacy/src/utils/src/parser_api.c"
           if os.path.exists(p):
               s = open(p).read()
               if s.count("uint8_t mdie[SIR_MDIE_SIZE])") == 1:
                   open(p, "w").write(s.replace("uint8_t mdie[SIR_MDIE_SIZE])", "uint8_t mdie[])", 1))
 
-          # fts_spi
           for fp, pairs in {
               "drivers/input/touchscreen/fts_spi/fts_proc.c": [('sscanf(p, "%100s", path);', 'sscanf(p, "%99s", path);')],
               "drivers/input/touchscreen/fts_spi/fts.c": [('sscanf(buf, "%100s %d %d", path, &mode[0], &mode[1]);', 'sscanf(buf, "%99s %d %d", path, &mode[0], &mode[1]);')],
@@ -808,7 +827,6 @@ jobs:
                           s = s.replace(o, n, 1)
                   open(fp, "w").write(s)
 
-          # dwc3-qcom.c
           p = "drivers/usb/dwc3/dwc3-qcom.c"
           if os.path.exists(p):
               s = open(p).read()
@@ -816,7 +834,6 @@ jobs:
                   s = re.sub(r'^reset_assert:[ \t]*\n', '', s, flags=re.M)
                   open(p, "w").write(s)
 
-          # blkdev.h, hwui_mon.c, clk-rpmh.c, hfi_iris2.c, qpnp-lcdb-regulator.c
           p = "include/linux/blkdev.h"
           if os.path.exists(p):
               s = open(p).read()
@@ -877,6 +894,7 @@ jobs:
         id: build
         working-directory: kernel
         run: |
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Build Kernel" "jobs=$(nproc)" >> "$STEPS_LOG"
           export ARCH=arm64
           export PATH="${{ env.CLANG_DIR }}/bin:$PATH"
           export LLVM=1 LLVM_IAS=1 \
@@ -915,8 +933,10 @@ jobs:
         id: pack
         run: |
           set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Package AnyKernel3" "AnyKernel3" >> "$STEPS_LOG"
           TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
-          IMG_PATH="${{ env.KERNEL_DIR }}/${{ env.OUTPUT_DIR }}/arch/arm64/boot/Image"
+          K_DIR="${{ env.KERNEL_DIR }}"
+          IMG_PATH="${K_DIR}/${{ env.OUTPUT_DIR }}/arch/arm64/boot/Image"
           test -f "$IMG_PATH"
 
           rm -rf AnyKernel3
@@ -958,7 +978,7 @@ jobs:
 
           ak_scan_kernel() {
             _img="$1"; _mode="${2:-auto}";
-            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0;
+            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0; AK_SUSFS_VER="";
             [ -f "$_img" ] || return 1;
             _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
             _raw="$_img";
@@ -986,6 +1006,9 @@ jobs:
               if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
               if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
               if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
+            fi;
+            if [ "$AK_SUSFS" = 1 ]; then
+              AK_SUSFS_VER=$(LC_ALL=C grep -aoE 'SUSFS_VERSION[^[:space:]]*|v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?' "$_raw" 2>/dev/null | grep -E 'susfs|v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true);
             fi;
             rm -rf "$_tmp" 2>/dev/null;
             return 0;
@@ -1016,8 +1039,11 @@ jobs:
               ui_print "- [-] KernelSU no detectado";
             fi;
             if [ "$AK_SUSFS" = 1 ]; then
+              _s=""; [ "$_verified" = 1 ] && _s=$(ak_info susfs_version);
+              [ -z "$_s" ] && _s="$AK_SUSFS_VER";
               _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones activas";
-              ui_print "- [+] SUSFS detectado${_o:+ ($_o)}";
+              _d="$_s"; [ -n "$_o" ] && _d="${_d:+$_d, }$_o";
+              ui_print "- [+] SUSFS detectado${_d:+ -> $_d}";
             else
               ui_print "- [-] SUSFS no detectado";
             fi;
@@ -1036,14 +1062,20 @@ jobs:
 
           chmod +x anykernel.sh
 
-          KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${{ env.KERNEL_DIR }}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
+          KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${K_DIR}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
+          SUSFS_VER=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "${K_DIR}/include/linux/susfs.h" "${K_DIR}/fs/susfs.h" 2>/dev/null | head -n1 || true)
+          if [ -z "$SUSFS_VER" ]; then
+            SUSFS_VER=$(grep -m1 -o 'SUSFS_VERSION[^[:space:]]*' "${K_DIR}/build.log" 2>/dev/null || true)
+          fi
           {
             echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
             [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
-            if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${{ env.KERNEL_DIR }}/NoMount" ]; then
-              echo "nomount_version=$(git -C "${{ env.KERNEL_DIR }}/NoMount" describe --tags --always 2>/dev/null)"
+            [ -n "$SUSFS_VER" ] && echo "susfs_version=$SUSFS_VER"
+            if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${K_DIR}/NoMount" ]; then
+              echo "nomount_version=$(git -C "${K_DIR}/NoMount" describe --tags --always 2>/dev/null)"
             fi
           } > kernel-info.txt
+          cat kernel-info.txt
 
           zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
 
@@ -1054,13 +1086,37 @@ jobs:
           name: Star-SukiSU-Nova-Tech
           path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
 
+      - name: Build Summary & Logs
+        id: summary_logs
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$LOG_DIR"
+          cp -f "${{ env.KERNEL_DIR }}/build.log" "$LOG_DIR/build.log" 2>/dev/null || true
+          cp -f "${{ env.KERNEL_DIR }}/out/.config" "$LOG_DIR/dotconfig.txt" 2>/dev/null || true
+          NOW=$(date +%s)
+          DUR=$(( NOW - ${T0:-$NOW} ))
+          {
+            echo "===== RESUMEN BUILD SUKISU NOVA ====="
+            echo "Inicio (UTC): ${START_UTC:-n/d} | Fin (UTC): $(date -u '+%F %T') | Duracion: $((DUR/60))m $((DUR%60))s"
+            echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (${{ env.KERNEL_COMMIT_PIN }})"
+            echo "SukiSU Nova: ${{ env.SUKISU_BRANCH }} (${{ env.SUKISU_PIN:0:8 }}) | NoMount aplicado: ${NOMOUNT_APPLIED:-false}"
+            echo
+            [ -f "$STEPS_LOG" ] && cat "$STEPS_LOG"
+            echo
+            if [ -f "$LOG_DIR/dotconfig.txt" ]; then
+              echo "--- Opciones KSU / SUSFS / NOMOUNT en .config ---"
+              grep -E '^CONFIG_(KSU|KSU_SUSFS|NOMOUNT)' "$LOG_DIR/dotconfig.txt" || true
+            fi
+          } > "$LOG_DIR/build-summary.log"
+          cat "$LOG_DIR/build-summary.log"
+
       - name: Upload build log
         if: ${{ always() }}
         uses: actions/upload-artifact@v6
         with:
           name: star-SukiSU-Nova-Tech-build-log
           path: |
-            kernel/build.log
+            ${{ env.LOG_DIR }}
           retention-days: 14
           if-no-files-found: warn
 
