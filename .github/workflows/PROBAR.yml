@@ -355,12 +355,17 @@ jobs:
           echo "== Adaptacion builtin-new para 5.4: omitiendo cabecera static_call =="
           KIH="SukiSU_src/kernel/kernel_includes.h"
           test -f "$KIH" || { echo "::error::kernel_includes.h not found"; exit 1; }
-          if ! grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
-            sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KIH"
+
+          if grep -q '^#include <linux/static_call.h>' "$KIH"; then
+            if ! grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
+              sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KIH"
+            fi
+            grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)' \
+              || { echo "::error::static_call.h version guard patch failed"; exit 1; }
+            echo "-- static_call.h guarded for pre-5.10 kernels"
+          else
+            echo "-- static_call.h no está presente (ya compatible con 5.4) - omitiendo parche"
           fi
-          grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)' \
-            || { echo "::error::static_call.h version guard patch failed"; exit 1; }
-          echo "-- static_call.h guarded for pre-5.10 kernels"
 
           echo "== Adaptacion builtin-new para 5.4: ksu_su_compat_enabled como clave estatica =="
           SUC="SukiSU_src/kernel/feature/sucompat.c"
