@@ -371,23 +371,28 @@ jobs:
           SUC="SukiSU_src/kernel/feature/sucompat.c"
           SUCH="SukiSU_src/kernel/feature/sucompat.h"
           test -f "$SUC" && test -f "$SUCH" || { echo "::error::builtin-new sucompat sources not found"; exit 1; }
-          sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
-          sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
-          sed -i 's|^    ksu_su_compat_enabled = enable;$|    if (enable) static_branch_enable(\&ksu_su_compat_enabled); else static_branch_disable(\&ksu_su_compat_enabled);|' "$SUC"
-          sed -i 's/if (!ksu_su_compat_enabled)/if (!static_key_enabled(\&ksu_su_compat_enabled))/' "$SUC"
-          sed -i 's/^extern bool ksu_su_compat_enabled;$/extern struct static_key_true ksu_su_compat_enabled;/' "$SUCH"
-          grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC" \
-            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (definition)"; exit 1; }
-          grep -q 'static_branch_enable(&ksu_su_compat_enabled);' "$SUC" \
-            && grep -q 'static_branch_disable(&ksu_su_compat_enabled);' "$SUC" \
-            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (feature set)"; exit 1; }
-          grep -q 'static_key_enabled(&ksu_su_compat_enabled)' "$SUC" \
-            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (getter)"; exit 1; }
-          grep -q 'extern struct static_key_true ksu_su_compat_enabled;' "$SUCH" \
-            || { echo "::error::ksu_su_compat_enabled static-key conversion failed (header)"; exit 1; }
-          ! grep -q 'bool ksu_su_compat_enabled __read_mostly' "$SUC" \
-            || { echo "::error::stale bool definition remains in sucompat.c"; exit 1; }
-          echo "-- ksu_su_compat_enabled now a real static key (matches kernel-side static_branch consumers)"
+
+          if grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC"; then
+            echo "-- ksu_su_compat_enabled ya es static key (upstream) - omitiendo conversión"
+          else
+            sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
+            sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
+            sed -i 's|^    ksu_su_compat_enabled = enable;$|    if (enable) static_branch_enable(\&ksu_su_compat_enabled); else static_branch_disable(\&ksu_su_compat_enabled);|' "$SUC"
+            sed -i 's/if (!ksu_su_compat_enabled)/if (!static_key_enabled(\&ksu_su_compat_enabled))/' "$SUC"
+            sed -i 's/^extern bool ksu_su_compat_enabled;$/extern struct static_key_true ksu_su_compat_enabled;/' "$SUCH"
+            grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC" \
+              || { echo "::error::ksu_su_compat_enabled static-key conversion failed (definition)"; exit 1; }
+            grep -q 'static_branch_enable(&ksu_su_compat_enabled);' "$SUC" \
+              && grep -q 'static_branch_disable(&ksu_su_compat_enabled);' "$SUC" \
+              || { echo "::error::ksu_su_compat_enabled static-key conversion failed (feature set)"; exit 1; }
+            grep -q 'static_key_enabled(&ksu_su_compat_enabled)' "$SUC" \
+              || { echo "::error::ksu_su_compat_enabled static-key conversion failed (getter)"; exit 1; }
+            grep -q 'extern struct static_key_true ksu_su_compat_enabled;' "$SUCH" \
+              || { echo "::error::ksu_su_compat_enabled static-key conversion failed (header)"; exit 1; }
+            ! grep -q 'bool ksu_su_compat_enabled __read_mostly' "$SUC" \
+              || { echo "::error::stale bool definition remains in sucompat.c"; exit 1; }
+            echo "-- ksu_su_compat_enabled now a real static key (matches kernel-side static_branch consumers)"
+          fi
 
           echo "== Adaptacion builtin-new para 5.4: parche strncpy_from_user_nofault en event.c =="
           EVENT="SukiSU_src/kernel/sulog/event.c"
