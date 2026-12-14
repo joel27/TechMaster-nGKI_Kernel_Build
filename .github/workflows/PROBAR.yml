@@ -1086,6 +1086,101 @@ jobs:
           name: Star-SukiSU-Nova-Tech
           path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
 
+      - name: Compilation report (always runs, success or failure)
+        id: report
+        if: ${{ always() }}
+        working-directory: kernel
+        env:
+          JOB_STATUS: ${{ job.status }}
+          O_CHECKOUT: ${{ steps.checkout.outcome }}
+          O_KSU: ${{ steps.ksu.outcome }}
+          O_NOMOUNT: ${{ steps.nomount.outcome }}
+          O_NMCHECK: ${{ steps.nomount_check.outcome }}
+          O_CONFIG: ${{ steps.config.outcome }}
+          O_BUILD: ${{ steps.build.outcome }}
+          O_PACK: ${{ steps.pack.outcome }}
+          O_UPLOAD: ${{ steps.upload.outcome }}
+        shell: bash {0}
+        run: |
+          B="build.log"
+          R="build-report.txt"
+          case "$JOB_STATUS" in
+            success)   RES="EXITO" ;;
+            cancelled) RES="CANCELADO" ;;
+            *)         RES="FALLO" ;;
+          esac
+          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
+          {
+            echo "===== SukiSU Nova Tech (Star) - informe de compilacion ====="
+            echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
+            echo "Inicio (UTC): ${START_UTC:-n/d} | fin (UTC): $(date -u '+%F %T') | duracion: $((DUR/60)) min $((DUR%60)) s"
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
+            echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
+            echo "Defconfig: ${{ env.DEFCONFIG_NAME }}"
+            if [ -f out/include/config/kernel.release ]; then
+              echo "KERNELRELEASE: $(cat out/include/config/kernel.release)"
+            fi
+            echo
+            echo "--- Resultado por fase ---"
+            culprit=""
+            for s in CHECKOUT KSU NOMOUNT NMCHECK CONFIG BUILD PACK UPLOAD; do
+              v="O_$s"
+              printf '%-10s %s\n' "$s" "${!v:-n/d}"
+              if [ -z "$culprit" ] && [ "${!v}" = "failure" ]; then culprit="$s"; fi
+            done
+            [ "$JOB_STATUS" = "success" ] || echo "Primera fase con fallo: ${culprit:-(cancelado o sin determinar)}"
+            echo
+            echo "--- Componentes ---"
+            SOPT=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' out/.config 2>/dev/null || echo 0)
+            echo "SUSFS: $SOPT opciones CONFIG_KSU_SUSFS_* activas"
+            echo "NoMount integrado: ${NOMOUNT_APPLIED:-no (omitido o no verificado)}$( [ -d NoMount ] && echo " | $(git -C NoMount describe --tags --always 2>/dev/null)" )"
+            echo
+            if [ -f "$B" ]; then
+              echo "--- Compilacion ---"
+              echo "warnings: $(grep -c ' warning: ' "$B" || true)  | errores: $(grep -c -E ' error: |\*\*\* ' "$B" || true)"
+              echo "Warnings por tipo (top 12):"
+              grep ' warning: ' "$B" | sed -nE 's/.*\[(-W[A-Za-z0-9=_+-]+)\]$/\1/p' | sort | uniq -c | sort -rn | head -n 12
+              echo
+              echo "SukiSU-Nova version detectada: $(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "$B" || echo 'no encontrada')"
+              echo "Avisos 'No such file' del make anidado: $(grep -c 'No such file or directory' "$B" || true)"
+              echo "ccache:"
+              grep -E 'cache hit|cache miss|Hits:|Misses:|Cacheable calls' "$B" | tail -n 6 || true
+            else
+              echo "(no hay build.log: no se llego a compilar)"
+            fi
+            if [ -f out/arch/arm64/boot/Image ]; then
+              echo
+              echo "Image: $(stat -c %s out/arch/arm64/boot/Image) bytes"
+            fi
+            ZIP=$(ls -1 ../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
+            if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
+              echo "ZIP: $(basename "$ZIP") | $(stat -c %s "$ZIP") bytes"
+              echo "sha256: $(sha256sum "$ZIP" | cut -d' ' -f1)"
+            fi
+            echo
+            echo "--- Archivos .rej (parches rechazados) ---"
+            find . -name '*.rej' -not -path './out/*' 2>/dev/null | head -n 30
+            if [ "$JOB_STATUS" != "success" ] && [ -f "$B" ]; then
+              echo
+              echo "--- Errores detectados (max 60) ---"
+              grep -n -i -E 'error:|\*\*\* |undefined (reference|symbol)|fatal error|ld\.lld: error|clang(-[0-9]+)?: error|no space left|cannot allocate memory|Hunk #[0-9]+ FAILED' "$B" | head -n 60 || true
+              echo
+              echo "--- Ultimas 150 lineas de build.log ---"
+              tail -n 150 "$B"
+            fi
+            echo
+            echo "--- Recursos del runner ---"
+            df -h / | tail -n 2
+            free -h | head -n 2
+          } > "$R" 2>&1
+          {
+            echo "### $RES - SukiSU Nova Tech (Star)"
+            echo
+            echo '```'
+            head -n 90 "$R"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build Summary & Logs
         id: summary_logs
         if: ${{ always() }}
