@@ -410,48 +410,48 @@ jobs:
           REBOOT_GATE="${{ inputs.reboot_gate || 'false' }}"
           if [ "$REBOOT_GATE" = "true" ]; then
           echo "== Endurecimiento builtin-new: compuerta de llamador en sys_reboot supercall fd =="
-          DIS="SukiSU_src/kernel/supercall/dispatch.c"
-          test -f "$DIS" || { echo "::error::supercall/dispatch.c not found"; exit 1; }
-          python3 - "$DIS" <<'PYREBOOT_EOF'
+          SC="SukiSU_src/kernel/supercall/supercall.c"
+          test -f "$SC" || { echo "::error::supercall/supercall.c not found"; exit 1; }
+          python3 - "$SC" <<'PYREBOOT_EOF'
           import sys
           path = sys.argv[1]
           src = open(path).read()
           old = (
-              "    if (magic2 == KSU_INSTALL_MAGIC2)\n"
-              "        return ksu_supercall_reboot_handler(arg);\n"
+              "\tif (magic2 == KSU_INSTALL_MAGIC2) {\n"
+              "\t\tint fd = ksu_install_fd();\n"
           )
           new = (
-              "    if (magic2 == KSU_INSTALL_MAGIC2) {\n"
-              "        /* bakasu anti-detect: third-party apps must neither bootstrap a\n"
-              "         * supercall fd nor observe a stock-divergent return. Stock\n"
-              "         * sys_reboot yields -EPERM to non-CAP_SYS_BOOT callers; a non-zero\n"
-              "         * return sends them down orig_flow (kernel/reboot.c) which produces\n"
-              "         * exactly that -EPERM. Root and the identified manager keep the\n"
-              "         * bootstrap channel. */\n"
-              "        if (current_uid().val != 0 &&\n"
-              "            !ksu_manager_uid_authorized(current_uid().val))\n"
-              "            return -EINVAL;\n"
-              "        return ksu_supercall_reboot_handler(arg);\n"
-              "    }\n"
+              "\tif (magic2 == KSU_INSTALL_MAGIC2) {\n"
+              "\t\t/* bakasu anti-detect: third-party apps must neither bootstrap a\n"
+              "\t\t * supercall fd nor observe a stock-divergent return. Stock\n"
+              "\t\t * sys_reboot yields -EPERM to non-CAP_SYS_BOOT callers; a non-zero\n"
+              "\t\t * return sends them down orig_flow (kernel/reboot.c) which produces\n"
+              "\t\t * exactly that -EPERM. Root and the identified manager keep the\n"
+              "\t\t * bootstrap channel. */\n"
+              "\t\tif (current_uid().val != 0 &&\n"
+              "\t\t    !ksu_manager_uid_authorized(current_uid().val))\n"
+              "\t\t\treturn -EINVAL;\n"
+              "\t\tint fd = ksu_install_fd();\n"
           )
           if old in src:
               src = src.replace(old, new, 1)
           elif "bakasu anti-detect" in src:
               pass
           else:
-              sys.exit("reboot gate target not found in dispatch.c")
+              sys.exit("reboot gate target not found in supercall.c")
           open(path, "w").write(src)
           PYREBOOT_EOF
-          grep -q 'bakasu anti-detect' "$DIS" \
+          grep -q 'bakasu anti-detect' "$SC" \
             || { echo "::error::reboot gate patch failed"; exit 1; }
-          grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$DIS" \
+          grep -q 'ksu_manager_uid_authorized(current_uid().val)' "$SC" \
             || { echo "::error::reboot gate authorization check missing"; exit 1; }
-          [ "$(grep -c 'return ksu_supercall_reboot_handler(arg);' "$DIS")" = "1" ] \
+          [ "$(grep -c 'int fd = ksu_install_fd();' "$SC")" = "1" ] \
             || { echo "::error::reboot gate call-site count unexpected"; exit 1; }
           echo "-- sys_reboot bootstrap channel now gated to root/manager; third-party apps observe stock -EPERM"
           else
-            echo "-- reboot gate DISABLED via workflow input; dispatch.c left untouched"
+            echo "-- reboot gate DISABLED via workflow input; supercall.c left untouched"
           fi
+
 
           echo "== Definiendo simbolos faltantes de hooks SELinux en services.c"
           SVC="security/selinux/ss/services.c"
