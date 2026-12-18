@@ -112,26 +112,40 @@ runs:
           local git_url="$2"
           local branch="$3"
           local folder="$4"
+          local fallback_url="${5:-https://github.com/joel27/SukiSU-Nova.git}"
+          local fallback_branch="${6:-builtin}"
 
           echo "KERNELSU_NAME=${folder}" >> "$GITHUB_ENV"
 
-          case "$KERNELSU_METHOD" in
+          clone_with_fallback() {
+            if [[ -n "${git_url:-}" ]] && git ls-remote --exit-code "$git_url" >/dev/null 2>&1; then
+              git clone --depth=1 "$git_url" -b "$branch" "$folder"
+            else
+              echo "::warning::No se pudo acceder a '${git_url:-}'. Usando fallback '$fallback_url'..."
+              git clone --depth=1 "$fallback_url" -b "$fallback_branch" "$folder"
+            fi
+          }
+
+          case "${KERNELSU_METHOD:-manual}" in
             shell)
-              curl -fsSL "$setup_url" | bash -s "$branch"
+              if ! curl -fsSL "$setup_url" | bash -s "$branch"; then
+                echo "::warning::Falló setup.sh desde '$setup_url'. Clonando fallback '$fallback_url'..."
+                git clone --depth=1 "$fallback_url" -b "$fallback_branch" "$folder"
+              fi
               ;;
             manual)
-              git clone "$git_url" -b "$branch" "$folder"
+              clone_with_fallback
               ln -sf "../$folder/kernel" "drivers/kernelsu"
               grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
               grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
               echo "[+] KernelSU manual setup done."
               ;;
             only)
-              git clone "$git_url" -b "$branch" "$folder"
+              clone_with_fallback
               ln -sf "../$folder/kernel" "drivers/kernelsu"
               ;;
             *)
-              echo "::error::Invalid KERNELSU_METHOD: '$KERNELSU_METHOD'. Expected 'shell', 'manual', or 'only'."
+              echo "::error::Invalid KERNELSU_METHOD: '${KERNELSU_METHOD:-}'. Expected 'shell', 'manual', or 'only'."
               exit 1
               ;;
           esac
@@ -183,7 +197,7 @@ runs:
           install_ksu "$KERNELSU_SOURCE" "$KERNELSU_SOURCE" "$KERNELSU_BRANCH" "$FOLDER"
         fi
 
-        echo "KERNELSU_METHOD=${KERNELSU_METHOD}" >> "$GITHUB_ENV"
+        echo "KERNELSU_METHOD=${KERNELSU_METHOD:-manual}" >> "$GITHUB_ENV"
 
     - name: KPM Function Support
       if: env.KPM_ENABLE == 'true'
