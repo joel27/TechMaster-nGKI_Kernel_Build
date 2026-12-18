@@ -113,7 +113,7 @@ runs:
           local branch="$3"
           local folder="$4"
           local fallback_url="${5:-https://github.com/joel27/SukiSU-Nova.git}"
-          local fallback_branch="${6:-builtin}"
+          local fallback_branch="${6:-builtin-new}"
 
           echo "KERNELSU_NAME=${folder}" >> "$GITHUB_ENV"
 
@@ -168,7 +168,7 @@ runs:
               AUTHOR="rsuntk"; REPO="KernelSU"; ORIGIN_BRANCH="master"; KSU_BRANCH="master"; FOLDER="KernelSU"
               ;;
             sukisu)
-              AUTHOR="joel27"; REPO="SukiSU-Nova"; ORIGIN_BRANCH="main"; KSU_BRANCH="builtin"; FOLDER="KernelSU"
+              AUTHOR="joel27"; REPO="SukiSU-Nova"; ORIGIN_BRANCH="main"; KSU_BRANCH="builtin-new"; FOLDER="KernelSU"
               ;;
             next)
               if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
