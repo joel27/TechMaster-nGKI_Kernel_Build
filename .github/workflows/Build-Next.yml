@@ -36,10 +36,10 @@ env:
   KERNELSU_AUTO_GET : "true"
   KERNELSU_AUTO_FORK : "sukisu"
 
-  SUSFS_ENABLE : false
-  SUSFS_FIXED : false
+  SUSFS_ENABLE : true
+  SUSFS_FIXED : true
 
-  NOMOUNT_ENABLE: "false"
+  NOMOUNT_ENABLE: "true"
   FGETPRIORITY_ENABLE: "false"   # ocultar getpriority (ver nota en el informe: comprobar que quedó en el .config)
   VPNHIDE_ENABLE: "false"        # ocultar el estado de VPN
 
