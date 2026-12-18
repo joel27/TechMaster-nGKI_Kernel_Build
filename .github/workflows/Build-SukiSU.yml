@@ -151,6 +151,9 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/device_kernel"
           echo "KBUILD_BUILD_TIMESTAMP=Fri Nov 14 08:26:51 UTC 2025" >> "$GITHUB_ENV"
+          LOG_DIR="${LOG_DIR:-${GITHUB_WORKSPACE}/logs}"
+          STEPS_LOG="${STEPS_LOG:-${LOG_DIR}/steps-timeline.log}"
+          mkdir -p "$(dirname "$STEPS_LOG")"
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "EXTRA" "timestamp set" >> "$STEPS_LOG"
 
       - name: 🧰 Patch Kernel of Re:Kernel
