@@ -362,19 +362,19 @@ jobs:
           } > "$R" 2>&1
 
           {
-            echo "### $RES · Xiaomi 11U (Next)"
+            echo "### $RES · Xiaomi 11U (suki)"
             echo
             echo '```'
             head -n 90 "$R"
             echo '```'
-            echo "Informe completo en el artifact **Star-Kernel-Next-Report-$GITHUB_RUN_NUMBER**."
+            echo "Informe completo en el artifact **Star-Kernel-suki-Report-$GITHUB_RUN_NUMBER**."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 📤 Subir informe de compilación
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: Star-Kernel-Next-Report-${{ github.run_number }}
+          name: Star-Kernel-suki-Report-${{ github.run_number }}
           path: build-report.txt
           retention-days: 14
           if-no-files-found: warn
