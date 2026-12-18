@@ -1,4 +1,4 @@
-name: MI-11Ultra — Kernel-SukiSU
+name: MI-11Ultra — SukiSU-NOVA
 
 on:
   workflow_call:
@@ -13,8 +13,8 @@ env:
   CUSTOM_CMDS : "CLANG_TRIPLE=aarch64-linux-gnu-"
   EXTRA_CMDS : 'LD=ld.lld LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
 
-  KERNEL_SOURCE : "https://github.com/zttlove/android_kernel_xiaomi_sm8350-hyperos.git"
-  KERNEL_BRANCH : "dynamic"
+  KERNEL_SOURCE : "https://github.com/joel27/android_kernel_xiaomi_sm8350-hyperos.git"
+  KERNEL_BRANCH : "dynamic-v2"
 
   CLANG_SOURCE: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz"
   CLANG_BRANCH : ""
@@ -294,11 +294,11 @@ jobs:
               echo "KernelSU: $(git -C "$K/KernelSU" log -1 --format='%h %s' 2>/dev/null)"
             fi
             if [ -f "$K/out/arch/arm64/boot/Image" ]; then
-              echo "KernelSU/BakaSU dentro de la Image: $(LC_ALL=C grep -aoE 'v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?-[0-9a-f]{8}' "$K/out/arch/arm64/boot/Image" | sort -u | head -n 3 | tr '\n' ' ')"
+              echo "KernelSU/SukiSU dentro de la Image: $(LC_ALL=C grep -aoE 'v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?-[0-9a-f]{8}' "$K/out/arch/arm64/boot/Image" | sort -u | head -n 3 | tr '\n' ' ')"
             fi
             if [ -f "$B" ]; then
-              grep -m1 '^-- BakaSU version name' "$B"
-              grep -m1 '^-- BakaSU version code' "$B"
+              grep -m1 '^-- SukiSU version name' "$B"
+              grep -m1 '^-- SukiSU version code' "$B"
             fi
             SV=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "$K/include/linux/susfs.h" 2>/dev/null | head -n1)
             echo "SUSFS: ${SV:-no presente} ($(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$K/out/.config" 2>/dev/null) opciones activas)"
