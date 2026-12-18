@@ -197,7 +197,7 @@ runs:
           install_ksu "$KERNELSU_SOURCE" "$KERNELSU_SOURCE" "$KERNELSU_BRANCH" "$FOLDER"
         fi
 
-        echo "KERNELSU_METHOD=${KERNELSU_METHOD:-manual}" >> "$GITHUB_ENV"
+        echo "KERNELSU_METHOD=${KERNELSU_METHOD:-}" >> "$GITHUB_ENV"
 
     - name: KPM Function Support
       if: env.KPM_ENABLE == 'true'
