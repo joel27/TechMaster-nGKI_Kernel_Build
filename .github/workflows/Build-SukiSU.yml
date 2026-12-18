@@ -1,4 +1,4 @@
-name: Kernel- 11Ultra — SukiSU
+name: Kernel 11Ultra — SukiSU
 
 on:
   workflow_call:
@@ -30,7 +30,7 @@ env:
   DEFCONFIG_ORIGIN_IMAGE: ""
   DEFCONFIG_FROM_BOOT: false
 
-  # SukiSU-Nova (tomado de PROBAR)
+  # SukiSU-Nova (referencia de PROBAR.yml)
   SUKISU_REPO: "https://github.com/joel27/SukiSU-Nova.git"
   SUKISU_BRANCH: "builtin-new"
   SUKISU_PIN: "5a3ec4145059ed2c4f22c70a16a28a616e104c33"
@@ -103,11 +103,27 @@ jobs:
       CCACHE_HARDLINK: "true"
 
     steps:
-      - name: ⏱️ Marcar hora de inicio
+      - name: ⏱️ Marcar hora de inicio y timeline
         shell: bash
         run: |
-          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
-          echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
+          set -euo pipefail
+          LOG_DIR="${{ github.workspace }}/logs"
+          STEPS_LOG="${LOG_DIR}/steps-timeline.log"
+          T0=$(date +%s)
+          START_UTC=$(date -u '+%F %T')
+          mkdir -p "$LOG_DIR"
+          {
+            echo "LOG_DIR=${LOG_DIR}"
+            echo "STEPS_LOG=${STEPS_LOG}"
+            echo "T0=${T0}"
+            echo "START_UTC=${START_UTC}"
+          } >> "$GITHUB_ENV"
+          {
+            echo "===== TIMELINE DE PASOS (UTC) ====="
+            printf "%-21s | %-32s | %s\n" "HORA (UTC)" "PASO" "DETALLE"
+            echo "----------------------+----------------------------------+-------------------------"
+            printf "%-21s | %-32s | %s\n" "$START_UTC" "Start" "branch=${KERNEL_BRANCH}"
+          } > "$STEPS_LOG"
 
       - name: ⏰ Checkout repository
         id: checkout
@@ -132,8 +148,10 @@ jobs:
       - name: 🪛 Extra Kernel Options
         id: extra
         run: |
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/device_kernel"
           echo "KBUILD_BUILD_TIMESTAMP=Fri Nov 14 08:26:51 UTC 2025" >> "$GITHUB_ENV"
+          printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "EXTRA" "timestamp set" >> "$STEPS_LOG"
 
       - name: 🧰 Patch Kernel of Re:Kernel
         id: rekernel
@@ -166,21 +184,23 @@ jobs:
       - name: Clean rejected hunks and restore broken files
         shell: bash
         run: |
+          set -euo pipefail
           cd "$GITHUB_WORKSPACE/device_kernel"
           if [ -f "fs/proc/task_mmu.c.rej" ]; then
             echo "=== fs/proc/task_mmu.c.rej ==="
             cat "fs/proc/task_mmu.c.rej"
           fi
-          git checkout -- fs/notify/fdinfo.c kernel/kallsyms.c fs/proc/task_mmu.c
+          git checkout -- fs/notify/fdinfo.c kernel/kallsyms.c fs/proc/task_mmu.c || true
           find . -name '*.rej' -not -path './out/*' -delete
+          printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "CLEAN_REJ" "done" >> "$STEPS_LOG"
 
       - name: 🧩 Asegurar drivers/kernelsu y compatibilidad SukiSU-Nova (5.4)
         id: ksu_fix
         working-directory: device_kernel
         run: |
           set -euo pipefail
+          printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_START" "pin=${SUKISU_PIN:0:8}" >> "$STEPS_LOG"
 
-          # Si drivers/kernelsu no tiene Kconfig válido (enlace roto o ausente), reparar desde SukiSU_src o clonar pin
           if [ ! -f "drivers/kernelsu/Kconfig" ]; then
             echo "::warning::drivers/kernelsu/Kconfig no existe; reparando integración de SukiSU-Nova..."
             if [ -f "SukiSU_src/kernel/Kconfig" ]; then
@@ -203,7 +223,6 @@ jobs:
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Adaptaciones 5.4 tomadas de PROBAR
           if [ -d "SukiSU_src/kernel" ]; then
             KIH="SukiSU_src/kernel/kernel_includes.h"
             if [ -f "$KIH" ] && grep -q '^#include <linux/static_call.h>' "$KIH"; then
@@ -229,6 +248,8 @@ jobs:
             fi
           fi
 
+          printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
+
       - name: 🚀 Build Process
         id: build
         uses: ./.github/workflows/build-process
@@ -239,6 +260,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "PACK_START" "AnyKernel3" >> "$STEPS_LOG"
           TIME=$(date +"%Y%m%d%H%M%S")
           KERNEL_DIR="${GITHUB_WORKSPACE}/device_kernel"
           TMP_DIR="${KERNEL_DIR}/tmp"
@@ -295,6 +317,31 @@ jobs:
           path: ${{ env.PACK_NAME }}
           compression-level: 0
 
+      - name: 📝 Recolectar timeline y logs de compilación
+        id: collect_logs
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          K="${GITHUB_WORKSPACE}/device_kernel"
+          LDIR="${LOG_DIR:-${GITHUB_WORKSPACE}/logs}"
+          mkdir -p "$LDIR"
+
+          [ -f "${STEPS_LOG:-}" ] && cp -f "$STEPS_LOG" "$LDIR/steps-timeline.log" || true
+          find "${GITHUB_WORKSPACE}" -maxdepth 4 -name '*.log' -not -path '*/.git/*' \
+            -exec cp -f {} "$LDIR/" \; 2>/dev/null || true
+          [ -f "$K/out/.config" ] && cp -f "$K/out/.config" "$LDIR/dotconfig.txt" || true
+
+          {
+            echo "=== ARCHIVOS EN $LDIR ==="
+            ls -lh "$LDIR" 2>/dev/null || true
+            for f in "$LDIR"/*.log; do
+              [ -f "$f" ] || continue
+              echo "--- $(basename "$f") (últimas 60 líneas) ---"
+              tail -n 60 "$f"
+            done
+          } > "$LDIR/error-tail.txt"
+
       - name: 📝 Informe de compilación (éxito o fallo)
         id: report
         if: ${{ always() }}
@@ -320,9 +367,10 @@ jobs:
           O_UPLOAD: ${{ steps.upload.outcome }}
         run: |
           K="$GITHUB_WORKSPACE/device_kernel"
+          LDIR="${LOG_DIR:-$GITHUB_WORKSPACE/logs}"
           R="$GITHUB_WORKSPACE/build-report.txt"
           B=""
-          for c in "$K/build_full.log" "$K/build.log" "$K/out/build.log" "$GITHUB_WORKSPACE/build_full.log"; do
+          for c in "$K/build_full.log" "$K/build.log" "$K/out/build.log" "$GITHUB_WORKSPACE/build_full.log" "$LDIR/build_full.log" "$LDIR/build.log"; do
             if [ -f "$c" ]; then B="$c"; break; fi
           done
           case "$JOB_STATUS" in
@@ -340,14 +388,29 @@ jobs:
             echo "Defconfig: $DEFCONFIG_NAME | merge de configs: $BUILD_OTHER_CONFIG"
             echo
             echo "--- Resultado por paso ---"
+            culprit=""
             for s in CHECKOUT ENV READY SUSFS NOKPROBE EXTRA REKERNEL DROID BASEBAND NOMOUNT FGETPRIORITY VPNHIDE STOCK KSU_FIX BUILD PACK UPLOAD; do
               v="O_$s"
               printf '%-12s %s\n' "$s" "${!v}"
+              if [ -z "$culprit" ] && [ "${!v}" = "failure" ]; then culprit="$s"; fi
             done
-            if [ -f "$B" ]; then
+            [ "$JOB_STATUS" = "success" ] || echo "Primera fase con fallo: ${culprit:-(cancelado o sin determinar)}"
+            if [ -f "$LDIR/steps-timeline.log" ]; then
               echo
-              echo "--- Últimas 80 líneas del log ---"
+              echo "--- Timeline de pasos ---"
+              cat "$LDIR/steps-timeline.log"
+            fi
+            if [ -n "$B" ] && [ -f "$B" ]; then
+              echo
+              echo "--- Errores detectados (máx. 60) ---"
+              grep -n -i -E 'error:|\*\*\* |undefined (reference|symbol)|fatal error|ld\.lld: error|clang(-[0-9]+)?: error|Hunk #[0-9]+ FAILED' "$B" | head -n 60 || true
+              echo
+              echo "--- Final del log (80 líneas) ---"
               tail -n 80 "$B"
+            elif [ -f "$LDIR/error-tail.txt" ]; then
+              echo
+              echo "--- Cola de logs recolectados ---"
+              cat "$LDIR/error-tail.txt"
             fi
           } > "$R" 2>&1
           {
@@ -366,10 +429,14 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: 📝 Upload Build Log Artifact
-        if: always()
+      - name: 📝 Upload Build Logs Artifact
+        if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: Kernel-Compilation-Full-Log
-          path: device_kernel/build_full.log
+          name: Star-Kernel-SukiSU-Kernel-Logs-${{ github.run_number }}
+          path: |
+            logs/
+            device_kernel/build_full.log
+            device_kernel/build.log
+          retention-days: 14
           if-no-files-found: ignore
