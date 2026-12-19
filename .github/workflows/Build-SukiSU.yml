@@ -253,6 +253,24 @@ jobs:
 
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
 
+      - name: Diagnose fs/stat.c return-type build break (read-only)
+        working-directory: device_kernel
+        run: |
+          set -euo pipefail
+          echo "== Diagnostico de solo lectura - no modifica nada, no puede romper el build =="
+          echo "== error real: ../fs/stat.c:103:1: error: non-void function does not return a value [-Werror,-Wreturn-type] =="
+          echo
+          echo "########## fs/stat.c lineas 1-40 (includes / contexto inicial) ##########"
+          sed -n '1,40p' fs/stat.c
+          echo
+          echo "########## fs/stat.c lineas 60-140 (alrededor de la linea 103) ##########"
+          sed -n '60,140p' fs/stat.c
+          echo
+          echo "########## grep de firmas de funcion antes de la linea 103 (para ubicar donde empieza) ##########"
+          grep -n '^[A-Za-z].*(' fs/stat.c | awk -F: '$1 < 103' | tail -5
+          echo
+          echo "########## fin del diagnostico ##########"
+
       - name: 🚀 Build Process
         id: build
         uses: ./.github/workflows/build-process
