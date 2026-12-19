@@ -271,6 +271,63 @@ jobs:
           echo
           echo "########## fin del diagnostico ##########"
 
+      - name: Fix fs/stat.c vfs_getattr_nosec missing return (no behavior change)
+        working-directory: device_kernel
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          echo "== fs/stat.c: vfs_getattr_nosec no retorna en ningun path - restaurando el bloque final stock =="
+          python3 - <<'PYEOF'
+          import sys
+          p = 'fs/stat.c'
+          s = open(p, encoding='utf-8', errors='surrogateescape').read()
+
+          fn = 'int vfs_getattr_nosec('
+          n = s.count(fn)
+          if n != 1:
+              sys.exit('::error::anchor0 (vfs_getattr_nosec def) hits=%d - NOT applied' % n)
+
+          idx = s.index(fn)
+          body_start = s.index('{', idx)
+          depth = 0
+          i = body_start
+          while i < len(s):
+              if s[i] == '{':
+                  depth += 1
+              elif s[i] == '}':
+                  depth -= 1
+                  if depth == 0:
+                      break
+              i += 1
+          else:
+              sys.exit('::error::vfs_getattr_nosec: unbalanced braces')
+          body_end = i + 1
+          body = s[body_start:body_end]
+
+          if 'return' in body:
+              print('vfs_getattr_nosec already has a return statement - skipping')
+              sys.exit(0)
+
+          anchor = 'STATX_ATTR_AUTOMOUNT;'
+          if body.count(anchor) != 1:
+              sys.exit('::error::anchor1 (STATX_ATTR_AUTOMOUNT line) hits=%d in vfs_getattr_nosec - NOT applied' % body.count(anchor))
+
+          pos = body.index(anchor) + len(anchor)
+          fix = (
+              '\n\n\tif (inode->i_op->getattr)\n'
+              '\t\treturn inode->i_op->getattr(path, stat, request_mask,\n'
+              '\t\t\t\t\t     query_flags);\n\n'
+              '\tgeneric_fillattr(inode, stat);\n'
+              '\treturn 0;'
+          )
+          new_body = body[:pos] + fix + body[pos:]
+          s = s[:body_start] + new_body + s[body_end:]
+          open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          print('fs/stat.c: vfs_getattr_nosec missing return path restored')
+          PYEOF
+          grep -q 'generic_fillattr(inode, stat);' fs/stat.c \
+            || { echo "::error::vfs_getattr_nosec fix did not apply"; exit 1; }
+
       - name: 🚀 Build Process
         id: build
         uses: ./.github/workflows/build-process
