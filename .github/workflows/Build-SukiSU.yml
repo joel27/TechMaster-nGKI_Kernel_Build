@@ -136,6 +136,18 @@ jobs:
       - name: ⚙️ Get necessary tools
         id: ready
         uses: ./.github/workflows/build-ready
+        
+      - name: 🔎 Verificar kernel clonado
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          echo "KERNEL_SOURCE=$KERNEL_SOURCE"
+          echo "KERNEL_BRANCH=$KERNEL_BRANCH"
+          git remote -v | head -1
+          git log -1 --format='%H %s'
+          ls fs/susfs.c || echo "SIN fs/susfs.c"
+          echo "namespace.c: $(grep -c CONFIG_KSU_SUSFS fs/namespace.c)"
+          test -f fs/susfs.c || { echo "::error::kernel sin SUSFS, no es dynamic-v2"; exit 1; }
 
       - name: 🪝 Patch Kernel of SUSFS
         id: susfs
