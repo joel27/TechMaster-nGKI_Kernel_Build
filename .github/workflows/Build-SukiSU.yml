@@ -62,7 +62,7 @@ env:
   PACK_METHOD: "AnyKernel3"
   PACK_KMODULES: "false"
 
-  KERNELSU_METHOD: "manual"
+  KERNELSU_METHOD: "shell"
   KERNELSU_SUS_PATCH: "false"
 
   PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
