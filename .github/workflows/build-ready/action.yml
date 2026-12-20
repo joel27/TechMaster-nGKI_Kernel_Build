@@ -102,6 +102,15 @@ runs:
         echo "::endgroup::"
         echo "[+] Cleaned hook."
         
+    - name: Remove old KernelSU folders (keep SUSFS)
+      if: env.SKIP_CLEAN_HOOK == 'true'
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        rm -rf drivers/kernelsu drivers/KernelSU KernelSU KernelSU-Next SukiSU_src
+        echo "[+] Old KernelSU folders removed (SUSFS and hooks untouched)."   
+        
     - name: Set KernelSU
       shell: bash
       working-directory: device_kernel
