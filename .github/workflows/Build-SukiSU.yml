@@ -44,9 +44,9 @@ env:
   SUSFS_ENABLE: true
   SUSFS_FIXED: true
 
-  NOMOUNT_ENABLE: "true"
-  FGETPRIORITY_ENABLE: "true"
-  VPNHIDE_ENABLE: "true"
+  NOMOUNT_ENABLE: "false"
+  FGETPRIORITY_ENABLE: "false"
+  VPNHIDE_ENABLE: "false"
 
   AK3_SOURCE: "https://github.com/osm0sis/AnyKernel3.git"
   AK3_BRANCH: "master"
@@ -60,7 +60,7 @@ env:
   PACK_METHOD: "AnyKernel3"
   PACK_KMODULES: "false"
 
-  KERNELSU_METHOD: "manual"
+  KERNELSU_METHOD: "shell"
   KERNELSU_SUS_PATCH: "false"
 
   PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
