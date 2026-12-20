@@ -11,8 +11,8 @@ env:
   DEVICE_CODENAME: "star"
 
   CUSTOM_CMDS: "CLANG_TRIPLE=aarch64-linux-gnu-"
-  EXTRA_CMDS: 'LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than" KCFLAGS="-Wno-error=implicit-function-declaration"'
-  
+  EXTRA_CMDS: 'LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
+
   KERNEL_SOURCE: "https://github.com/joel27/android_kernel_xiaomi_sm8350-hyperos.git"
   KERNEL_BRANCH: "dynamic-v2"
 
@@ -329,6 +329,49 @@ jobs:
           PYEOF
           grep -q 'generic_fillattr(inode, stat);' fs/stat.c \
             || { echo "::error::vfs_getattr_nosec fix did not apply"; exit 1; }
+
+      - name: Diagnose missing BakaSU compat symbols (read-only)
+        working-directory: device_kernel
+        run: |
+          set -euo pipefail
+          echo "== Diagnostico de solo lectura - no modifica nada, no puede romper el build =="
+          echo "== error real del linker: undefined symbol fake_state / ksu_selinux_hide_enabled / ksu_selinux_status_lock =="
+          echo "== referenciados por my_setprocattr / my_write_context / my_sel_open_handle_status =="
+          echo
+
+          echo "########## donde se DEFINE ksu_selinux_hide_running (este SI linkea bien, referencia de contraste) ##########"
+          grep -rn "^bool ksu_selinux_hide_running\|^.*bool ksu_selinux_hide_running __read_mostly" . --include='*.c' 2>/dev/null
+
+          echo
+          echo "########## busqueda de fake_state (definicion real, no solo 'extern') en todo el arbol ##########"
+          grep -rn "fake_state" . --include='*.c' --include='*.h' 2>/dev/null | grep -v "^\./out/"
+
+          echo
+          echo "########## busqueda de ksu_selinux_hide_enabled en todo el arbol ##########"
+          grep -rn "ksu_selinux_hide_enabled" . --include='*.c' --include='*.h' 2>/dev/null | grep -v "^\./out/"
+
+          echo
+          echo "########## busqueda de ksu_selinux_status_lock en todo el arbol ##########"
+          grep -rn "ksu_selinux_status_lock" . --include='*.c' --include='*.h' 2>/dev/null | grep -v "^\./out/"
+
+          echo
+          echo "########## busqueda de bakasu_fake_status_init / late_initcall cercano (suele inicializar estos 3 juntos) ##########"
+          grep -rn "bakasu_fake_status_init\|fake_status_initialize_key" . --include='*.c' --include='*.h' 2>/dev/null | grep -v "^\./out/"
+
+          echo
+          echo "########## security/selinux/ss/services.c lineas 3800-3910 (donde antes vimos ksu_selinux_hide_running) ##########"
+          sed -n '3800,3910p' security/selinux/ss/services.c 2>/dev/null || echo "(no existe ese rango de lineas en este arbol)"
+
+          echo
+          echo "########## services.c linea 1587 (referencia exacta del linker a fake_state) ##########"
+          sed -n '1570,1600p' security/selinux/ss/services.c 2>/dev/null || echo "(archivo no encontrado)"
+
+          echo
+          echo "########## selinuxfs.c lineas 240-260 (referencia exacta del linker a ksu_selinux_hide_enabled / ksu_selinux_status_lock) ##########"
+          sed -n '240,260p' security/selinux/selinuxfs.c 2>/dev/null || echo "(archivo no encontrado)"
+
+          echo
+          echo "########## fin del diagnostico ##########"
 
       - name: 🚀 Build Process
         id: build
