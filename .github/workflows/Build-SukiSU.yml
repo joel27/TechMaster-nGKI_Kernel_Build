@@ -44,9 +44,11 @@ env:
   SUSFS_ENABLE: true
   SUSFS_FIXED: true
 
-  NOMOUNT_ENABLE: "false"
-  FGETPRIORITY_ENABLE: "false"
-  VPNHIDE_ENABLE: "false"
+  SKIP_CLEAN_HOOK: "true"
+
+  NOMOUNT_ENABLE: "true"
+  FGETPRIORITY_ENABLE: "true"
+  VPNHIDE_ENABLE: "true"
 
   AK3_SOURCE: "https://github.com/osm0sis/AnyKernel3.git"
   AK3_BRANCH: "master"
@@ -60,7 +62,7 @@ env:
   PACK_METHOD: "AnyKernel3"
   PACK_KMODULES: "false"
 
-  KERNELSU_METHOD: "shell"
+  KERNELSU_METHOD: "manual"
   KERNELSU_SUS_PATCH: "false"
 
   PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
@@ -136,18 +138,6 @@ jobs:
       - name: ⚙️ Get necessary tools
         id: ready
         uses: ./.github/workflows/build-ready
-        
-      - name: 🔎 Verificar kernel clonado
-        shell: bash
-        run: |
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          echo "KERNEL_SOURCE=$KERNEL_SOURCE"
-          echo "KERNEL_BRANCH=$KERNEL_BRANCH"
-          git remote -v | head -1
-          git log -1 --format='%H %s'
-          ls fs/susfs.c || echo "SIN fs/susfs.c"
-          echo "namespace.c: $(grep -c CONFIG_KSU_SUSFS fs/namespace.c)"
-          test -f fs/susfs.c || { echo "::error::kernel sin SUSFS, no es dynamic-v2"; exit 1; }
 
       - name: 🪝 Patch Kernel of SUSFS
         id: susfs
