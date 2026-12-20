@@ -91,6 +91,7 @@ runs:
         fi
 
     - name: Clean KernelSU and Hook
+      if: env.SKIP_CLEAN_HOOK != 'true'
       shell: bash
       working-directory: device_kernel
       run: |
@@ -100,7 +101,7 @@ runs:
         bash clean_hook.sh
         echo "::endgroup::"
         echo "[+] Cleaned hook."
-
+        
     - name: Set KernelSU
       shell: bash
       working-directory: device_kernel
