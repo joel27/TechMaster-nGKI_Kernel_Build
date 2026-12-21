@@ -20,16 +20,27 @@ on:
         type: choice
         options: ["false", "true"]
       finasu_ref:
-        description: "Rama, tag o SHA de LyraVoid/FinaSU"
+        description: "Rama, tag o SHA de LyraVoid/FinaSU (por defecto master)"
         required: true
         default: "master"
         type: string
+      hook_mode:
+        description: "Modo de hook en Kbuild (manual/syscall para 5.4 non-GKI; bypass solo si el Kbuild fuerza TP)"
+        required: false
+        default: "manual"
+        type: choice
+        options: ["manual", "bypass"]
       nomount_enable:
         description: "Integrar NoMount (con reversión si falla)"
         required: false
         default: "true"
         type: choice
         options: ["true", "false"]
+      nomount_ref:
+        description: "Tag, rama o commit de NoMount (vacío = por defecto)"
+        required: false
+        default: ""
+        type: string
       publish_release:
         description: "Subir ZIP a GitHub Release"
         required: false
@@ -64,8 +75,10 @@ jobs:
         run: |
           mkdir -p "$LOG_DIR" "$CLANG_DIR" "$CCACHE_DIR"
           echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+          echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
 
       - name: Checkout kernel 5.4
+        id: checkout
         uses: actions/checkout@v6
         with:
           repository: ${{ env.KERNEL_REPO }}
@@ -94,16 +107,17 @@ jobs:
               open(p, "w").write(s[:i] + block + s[j:])
           PYEOF
 
-      - name: Instalar dependencias y Clang 16.0.6
+      - name: Caché de Clang 16.0.6
         id: clang_cache
         uses: actions/cache@v5
         with:
           path: ${{ env.CLANG_DIR }}
           key: clang-16.0.6-zycromerz-u24
 
-      - name: Descargar Clang si no está en caché
+      - name: Instalar dependencias y descargar Clang
         if: steps.clang_cache.outputs.cache-hit != 'true'
         run: |
+          set -euo pipefail
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
             bc bison flex libssl-dev libelf-dev libncurses-dev python3 perl \
@@ -126,23 +140,35 @@ jobs:
             ccache-finasu-54-${{ inputs.kernel_ref }}-
             ccache-finasu-54-
 
-      - name: Integrar FinaSU (con verificación de estructura)
+      - name: Integrar FinaSU (rama master por defecto)
+        id: finasu
         working-directory: kernel
         run: |
           set -euo pipefail
           rm -rf FinaSU_src KernelSU drivers/kernelsu
-          git clone --depth=1 -b "${{ inputs.finasu_ref }}" "$FINASU_REPO" FinaSU_src || \
-            (git clone --depth=1 "$FINASU_REPO" FinaSU_src && git -C FinaSU_src checkout "${{ inputs.finasu_ref }}")
+          git clone --depth=1 -b "${{ inputs.finasu_ref }}" "$FINASU_REPO" FinaSU_src || {
+            git clone --depth=1 "$FINASU_REPO" FinaSU_src
+            git -C FinaSU_src fetch --depth=1 origin "${{ inputs.finasu_ref }}"
+            git -C FinaSU_src checkout --detach FETCH_HEAD
+          }
+          echo "FinaSU commit: $(git -C FinaSU_src log -1 --oneline)"
+
           if [ -d FinaSU_src/kernel ]; then
             ln -sfn ../FinaSU_src/kernel drivers/kernelsu
           elif [ -f FinaSU_src/Kbuild ] || [ -f FinaSU_src/Makefile ]; then
             ln -sfn ../FinaSU_src drivers/kernelsu
           else
-            echo "::error::Estructura de FinaSU no reconocida; revisa su setup/kernel dir"
+            echo "::error::Estructura de FinaSU no reconocida"
             exit 1
           fi
+
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          if [ "${{ inputs.hook_mode }}" = "bypass" ] && [ -f drivers/kernelsu/Kbuild ]; then
+            echo "::warning::Modo bypass activado: comentando bloqueo de TP hooks en Kbuild"
+            sed -i 's/^\([[:space:]]*\$(error .*TP hooks.*\)$/# \1/' drivers/kernelsu/Kbuild
+          fi
 
       - name: Integrar NoMount (opcional, reversible)
         id: nomount
@@ -152,7 +178,11 @@ jobs:
         run: |
           git diff --binary > "$RUNNER_TEMP/pre.patch"
           curl -fsSL --retry 3 "$NOMOUNT_SETUP_URL" -o /tmp/nm.sh
-          sh /tmp/nm.sh
+          if [ -n "${{ inputs.nomount_ref }}" ]; then
+            sh /tmp/nm.sh "${{ inputs.nomount_ref }}"
+          else
+            sh /tmp/nm.sh
+          fi
           test -d NoMount/kernel/src
 
       - name: Revertir NoMount si falló
@@ -162,7 +192,8 @@ jobs:
           git reset --hard HEAD
           git apply --whitespace=nowarn "$RUNNER_TEMP/pre.patch" || true
 
-      - name: Configurar defconfig y KSU
+      - name: Configurar defconfig y KSU (sin TP hooks en 5.4)
+        id: config
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -173,6 +204,7 @@ jobs:
           sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEF"
           make mrproper >/dev/null 2>&1 || true
           git checkout -- . 2>/dev/null || true
+
           MERGE=""
           if [ "${{ inputs.merge_qgki }}" = "true" ]; then
             for f in ${MERGE_CONFIG_FILES//,/ }; do
@@ -180,16 +212,48 @@ jobs:
             done
           fi
           make O=out "${{ inputs.defconfig }}" $MERGE
-          scripts/config --file out/.config -e KSU -d KSU_TRACEPOINT_HOOK -d HEADERS_INSTALL -d UAPI_HEADER_TEST
+
+          scripts/config --file out/.config \
+            -e KSU \
+            -d KSU_TRACEPOINT_HOOK \
+            -e KSU_MANUAL_HOOK \
+            -d HEADERS_INSTALL \
+            -d UAPI_HEADER_TEST
+
           if [ -d NoMount/kernel/src ] && grep -Rq 'config NOMOUNT' fs drivers kernel init security 2>/dev/null; then
             scripts/config --file out/.config -e NOMOUNT
           fi
+
           make O=out olddefconfig
           grep -q '^CONFIG_KSU=[ym]$' out/.config
+          grep -E 'CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK' out/.config || true
 
-      - name: Compilar Image (falla rápido en errores reales)
+      - name: Compatibilidad SELinux (fake_state / ksu_selinux_status_lock)
+        id: selinux
         working-directory: kernel
         run: |
+          set -euo pipefail
+          HIDE=$(find -L FinaSU_src drivers/kernelsu -name selinux_hide.c -print -quit 2>/dev/null || true)
+          [ -n "$HIDE" ] || exit 0
+          for f in $(grep -rlE '\b(fake_state|ksu_selinux_status_lock)\b' --include='*.c' FinaSU_src drivers/kernelsu 2>/dev/null | sort -u); do
+            sed -i -E 's/^([[:space:]]*)static[[:space:]]+([^;=(]*\b(fake_state|ksu_selinux_status_lock)\b)/\1\2/' "$f"
+          done
+          if ! grep -qE '^struct[[:space:]]+selinux_state[[:space:]]+fake_state\b' "$HIDE"; then
+            last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
+            last=${last:-1}
+            awk -v n="$last" '{print} NR==n{print "struct selinux_state fake_state;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+          fi
+          if ! grep -qE '^struct[[:space:]]+mutex[[:space:]]*\*[[:space:]]*ksu_selinux_status_lock\b' "$HIDE"; then
+            last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
+            last=${last:-1}
+            awk -v n="$last" '{print} NR==n{print "struct mutex *ksu_selinux_status_lock = NULL;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+          fi
+
+      - name: Compilar Image
+        id: build
+        working-directory: kernel
+        run: |
+          set -euo pipefail
           export ARCH=arm64 LLVM=1 LLVM_IAS=1
           export PATH="$CLANG_DIR/bin:$PATH"
           export CCACHE_MAXSIZE=8G
@@ -204,14 +268,31 @@ jobs:
           test -s out/arch/arm64/boot/Image
 
       - name: Empaquetar AnyKernel3
+        id: pack
         run: |
           set -euo pipefail
           rm -rf ak3 && git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           cp kernel/out/arch/arm64/boot/Image ak3/Image
-          sed -i 's/^do\.devicecheck=.*/do.devicecheck=0/' ak3/anykernel.sh
+          sed -i \
+            -e 's/^do\.devicecheck=.*/do.devicecheck=0/' \
+            -e 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=1/' \
+            -e 's/^BLOCK=.*/BLOCK=boot/' \
+            ak3/anykernel.sh
           ZIP="${DEVICE_CODENAME}-FinaSU-5.4-$(date -u +%Y%m%d%H%M%S).zip"
           (cd ak3 && 7za a -tzip -mx9 "../$ZIP" ./* >/dev/null)
           echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Informe rápido
+        id: report
+        if: always()
+        run: |
+          {
+            echo "### Build FinaSU 5.4 (${{ job.status }})"
+            echo "- Kernel: \`${KERNEL_REPO}\` @ \`${{ inputs.kernel_ref }}\`"
+            echo "- Defconfig: \`${{ inputs.defconfig }}\` | Hook mode: \`${{ inputs.hook_mode }}\`"
+            echo "- FinaSU ref: \`${{ inputs.finasu_ref }}\`"
+            echo "- ZIP: \`${ZIP_NAME:-no generado}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Subir artefacto y logs
         if: always()
@@ -229,5 +310,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="finasu_54_${{ github.run_number }}"
-          gh release create "$TAG" "${{ env.ZIP_NAME }}" --title "FinaSU 5.4 (${{ env.DEVICE_CODENAME }}) #${{ github.run_number }}" --generate-notes || \
+          gh release create "$TAG" "${{ env.ZIP_NAME }}" \
+            --title "FinaSU 5.4 (${{ env.DEVICE_CODENAME }}) #${{ github.run_number }}" \
+            --generate-notes || \
             gh release upload "$TAG" "${{ env.ZIP_NAME }}" --clobber
