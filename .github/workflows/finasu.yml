@@ -22,7 +22,7 @@ on:
       finasu_ref:
         description: "Rama, tag o SHA de LyraVoid/FinaSU"
         required: true
-        default: "main"
+        default: "master"
         type: string
       nomount_enable:
         description: "Integrar NoMount (con reversión si falla)"
