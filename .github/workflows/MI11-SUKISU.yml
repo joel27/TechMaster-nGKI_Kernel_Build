@@ -194,6 +194,11 @@ jobs:
           REJ=$(find . -name '*.rej' -not -path './out/*' | sort)
           if [ -n "$REJ" ]; then
             echo "::warning::Hay hunks rechazados: algun parche no aplico completo sobre la base limpia"
+            echo "== lineas con susfs que SI quedaron en cada archivo con .rej =="
+            for f in $REJ; do
+              t="${f%.rej}"
+              echo "$t: $(grep -c -i susfs "$t" 2>/dev/null || echo 0)"
+            done
             for f in $REJ; do
               echo "=== $f ==="
               cat "$f"
@@ -234,14 +239,23 @@ jobs:
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # --- Adaptaciones SukiSU-Nova -> kernel < 5.10 ---
+          # --- Adaptaciones del driver KernelSU/SukiSU -> kernel < 5.10 (sobre el driver real) ---
           # Se aplican solo si hacen falta; si ya estan hechas o no corresponden, se saltan.
+          DRV=$(readlink -f drivers/kernelsu)
+          echo "drivers/kernelsu -> ${DRV}"
+          TOP=$(git -C "$DRV" rev-parse --show-toplevel 2>/dev/null || true)
+          if [ -n "$TOP" ] && [ "$TOP" != "$(pwd -P)" ]; then
+            echo "Driver origin : $(git -C "$TOP" remote get-url origin 2>/dev/null || echo '?')"
+            echo "Driver commit : $(git -C "$TOP" log -1 --format='%h %s' 2>/dev/null || echo '?')"
+          else
+            echo "Driver sin repo propio (copiado dentro del kernel)"
+          fi
           KMAJ=$(awk '/^VERSION[ \t]*=/{print $3; exit}' Makefile)
           KMIN=$(awk '/^PATCHLEVEL[ \t]*=/{print $3; exit}' Makefile)
           echo "Kernel base: ${KMAJ}.${KMIN}"
-          if [ -d "SukiSU_src/kernel" ] && { [ "$KMAJ" -lt 5 ] || { [ "$KMAJ" -eq 5 ] && [ "$KMIN" -lt 10 ]; }; }; then
+          if [ -d "$DRV" ] && { [ "$KMAJ" -lt 5 ] || { [ "$KMAJ" -eq 5 ] && [ "$KMIN" -lt 10 ]; }; }; then
             echo "== Adaptacion 5.4: static_call.h =="
-            KIH="SukiSU_src/kernel/kernel_includes.h"
+            KIH="${DRV}/kernel_includes.h"
             if [ -f "$KIH" ] && grep -q '^#include <linux/static_call.h>' "$KIH"; then
               if grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
                 echo "[skip] static_call.h ya esta protegido"
@@ -254,8 +268,8 @@ jobs:
             fi
 
             echo "== Adaptacion 5.4: ksu_su_compat_enabled =="
-            SUC="SukiSU_src/kernel/feature/sucompat.c"
-            SUCH="SukiSU_src/kernel/feature/sucompat.h"
+            SUC="${DRV}/feature/sucompat.c"
+            SUCH="${DRV}/feature/sucompat.h"
             if [ -f "$SUC" ] && [ -f "$SUCH" ]; then
               if grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC"; then
                 echo "[skip] ksu_su_compat_enabled ya es static key"
@@ -274,7 +288,7 @@ jobs:
             fi
 
             echo "== Adaptacion 5.4: sulog/event.c =="
-            EVENT="SukiSU_src/kernel/sulog/event.c"
+            EVENT="${DRV}/sulog/event.c"
             if [ -f "$EVENT" ]; then
               if ! grep -q '#include <linux/uaccess.h>' "$EVENT"; then
                 sed -i '1i #include <linux/uaccess.h>' "$EVENT"
@@ -292,14 +306,14 @@ jobs:
 
             echo "== Adaptacion 5.4: linux/pgtable.h =="
             PGN=0
-            for PGF in $(grep -rlE '^#include <linux/pgtable.h>' SukiSU_src/kernel 2>/dev/null || true); do
+            for PGF in $(grep -rlE '^#include <linux/pgtable.h>' ${DRV} 2>/dev/null || true); do
               sed -i 's|^#include <linux/pgtable.h>$|#include <asm/pgtable.h>|' "$PGF"
               echo "[ok] pgtable.h -> asm/pgtable.h en $PGF"
               PGN=$((PGN+1))
             done
             [ "$PGN" -gt 0 ] || echo "[skip] ningun archivo incluye linux/pgtable.h"
           else
-            echo "Adaptaciones 5.4: no aplican (kernel >= 5.10 o falta SukiSU_src); se saltan"
+            echo "Adaptaciones 5.4: no aplican (kernel >= 5.10 o no hay driver); se saltan"
           fi
 
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
