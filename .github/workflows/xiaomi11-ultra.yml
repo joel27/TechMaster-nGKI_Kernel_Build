@@ -38,7 +38,9 @@ env:
 
   SUSFS_ENABLE : true
   SUSFS_FIXED : true
-
+  
+  SKIP_CLEAN_HOOK: "true"
+  
   NOMOUNT_ENABLE: "true"
   FGETPRIORITY_ENABLE: "true"   # ocultar getpriority (ver nota en el informe: comprobar que quedó en el .config)
   VPNHIDE_ENABLE: "false"        # ocultar el estado de VPN
