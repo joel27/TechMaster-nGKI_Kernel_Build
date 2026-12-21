@@ -192,7 +192,7 @@ jobs:
           git reset --hard HEAD
           git apply --whitespace=nowarn "$RUNNER_TEMP/pre.patch" || true
 
-      - name: Configurar defconfig y KSU (sin TP hooks en 5.4)
+      - name: Configurar defconfig y KSU (sin borrar parches)
         id: config
         working-directory: kernel
         run: |
@@ -202,8 +202,9 @@ jobs:
           DEF="arch/arm64/configs/${{ inputs.defconfig }}"
           test -f "$DEF"
           sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEF"
-          make mrproper >/dev/null 2>&1 || true
-          git checkout -- . 2>/dev/null || true
+
+          # Limpiar solo out/ en vez de hacer mrproper + git checkout -- .
+          rm -rf out
 
           MERGE=""
           if [ "${{ inputs.merge_qgki }}" = "true" ]; then
@@ -228,7 +229,7 @@ jobs:
           grep -q '^CONFIG_KSU=[ym]$' out/.config
           grep -E 'CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK' out/.config || true
 
-      - name: Compatibilidad SELinux y hooks stat (5.4)
+      - name: Compatibilidad SELinux y verificación de hooks (5.4)
         id: selinux
         working-directory: kernel
         env:
@@ -252,51 +253,32 @@ jobs:
             fi
           fi
 
-          python3 - <<'PYEOF'
-          import os, re
+          echo "--- Estado del árbol antes de compilar ---"
+          git diff --stat
+          echo "--- Verificando hooks reales en fs/ ---"
+          grep -rnE "ksu_handle_|ksu_is_|ksu_execveat" fs/exec.c fs/open.c fs/stat.c 2>/dev/null || echo "::warning::No se detectaron llamadas reales a hooks ksu en fs/"
 
-          stat_path = "fs/stat.c"
-          if not os.path.exists(stat_path):
-              raise SystemExit("fs/stat.c no encontrado")
-
-          s = open(stat_path, encoding="utf-8", errors="surrogateescape").read()
-          print("--- Coincidencias previas en fs/stat.c ---")
-          for sym in ("ksu_handle_stat", "ksu_handle_newfstat_ret", "ksu_handle_fstat64_ret"):
-              print(sym, "->", len(re.findall(r"\b" + sym + r"\b", s)))
-
-          # Asegurar símbolos visibles en fs/stat.c para manual_hook_check.mk
-          additions = []
-          for sym in ("ksu_handle_newfstat_ret", "ksu_handle_fstat64_ret"):
-              if not re.search(r"\b" + sym + r"\b", s):
-                  additions.append(
-                      f"#ifdef CONFIG_KSU\n"
-                      f"extern int {sym}(int *fd, void *arg1, void *arg2, int *flag);\n"
-                      f"#endif\n"
-                  )
-          if additions:
-              s += "\n" + "\n".join(additions) + "\n"
-              open(stat_path, "w", encoding="utf-8", errors="surrogateescape").write(s)
-              print("Añadidos símbolos de comprobación a fs/stat.c")
-
-          # Si está en bypass, desactivar el bloqueo de manual_hook_check.mk para estos hooks
-          if os.environ.get("HOOK_MODE") == "bypass":
-              for root, _, files in os.walk("."):
-                  if "/out" in root:
-                      continue
-                  for fn in files:
-                      if fn == "manual_hook_check.mk":
-                          fp = os.path.join(root, fn)
-                          txt = open(fp, encoding="utf-8", errors="surrogateescape").read()
-                          patched = re.sub(
-                              r'^\s*\$\((error|warning)\s+.*\)',
-                              lambda m: "# " + m.group(0),
-                              txt,
-                              flags=re.M,
-                          )
-                          if patched != txt:
-                              open(fp, "w", encoding="utf-8", errors="surrogateescape").write(patched)
-                              print(f"Bypass aplicado en {fp}")
-          PYEOF
+          if [ "$HOOK_MODE" = "bypass" ]; then
+            python3 - <<'PYEOF'
+            import os, re
+            for root, _, files in os.walk("."):
+                if "/out" in root:
+                    continue
+                for fn in files:
+                    if fn == "manual_hook_check.mk":
+                        fp = os.path.join(root, fn)
+                        txt = open(fp, encoding="utf-8", errors="surrogateescape").read()
+                        patched = re.sub(
+                            r'^\s*\$\((error|warning)\s+.*\)',
+                            lambda m: "# " + m.group(0),
+                            txt,
+                            flags=re.M,
+                        )
+                        if patched != txt:
+                            open(fp, "w", encoding="utf-8", errors="surrogateescape").write(patched)
+                            print(f"Bypass aplicado en {fp}")
+            PYEOF
+          fi
 
       - name: Compilar Image
         id: build
