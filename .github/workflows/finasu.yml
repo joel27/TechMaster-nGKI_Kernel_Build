@@ -89,7 +89,7 @@ jobs:
       - name: Fix orden cpufreq (evita bootloop en star)
         working-directory: kernel
         run: |
-          python3 - <<'PYEOF'
+          python3 -c '
           import sys
           p = "drivers/cpufreq/qcom-cpufreq-hw.c"
           s = open(p).read()
@@ -97,15 +97,10 @@ jobs:
           i, j = s.find(anchor), s.find("\tof_platform_populate(pdev->dev.of_node")
           if i == -1 or j == -1:
               sys.exit(0)
-          block = anchor + """
-          \trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);
-          \tif (rc) return rc;
-          \trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);
-          \tif (rc) return rc;
-          """
+          block = anchor + "\n\trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);\n\tif (rc) return rc;\n\trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);\n\tif (rc) return rc;\n"
           if s[i:j].count("cpufreq_register_driver") == 1:
               open(p, "w").write(s[:i] + block + s[j:])
-          PYEOF
+          '
 
       - name: Caché de Clang 16.0.6
         id: clang_cache
@@ -203,7 +198,6 @@ jobs:
           test -f "$DEF"
           sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEF"
 
-          # Limpiar solo out/ en vez de hacer mrproper + git checkout -- .
           rm -rf out
 
           MERGE=""
@@ -253,31 +247,17 @@ jobs:
             fi
           fi
 
-          echo "--- Estado del árbol antes de compilar ---"
-          git diff --stat
+          echo "--- Estado del árbol antes de compilar (sin KernelSU/FinaSU_src) ---"
+          git diff --stat -- . ':!KernelSU' ':!FinaSU_src' || true
+
           echo "--- Verificando hooks reales en fs/ ---"
           grep -rnE "ksu_handle_|ksu_is_|ksu_execveat" fs/exec.c fs/open.c fs/stat.c 2>/dev/null || echo "::warning::No se detectaron llamadas reales a hooks ksu en fs/"
 
           if [ "$HOOK_MODE" = "bypass" ]; then
-            python3 - <<'PYEOF'
-            import os, re
-            for root, _, files in os.walk("."):
-                if "/out" in root:
-                    continue
-                for fn in files:
-                    if fn == "manual_hook_check.mk":
-                        fp = os.path.join(root, fn)
-                        txt = open(fp, encoding="utf-8", errors="surrogateescape").read()
-                        patched = re.sub(
-                            r'^\s*\$\((error|warning)\s+.*\)',
-                            lambda m: "# " + m.group(0),
-                            txt,
-                            flags=re.M,
-                        )
-                        if patched != txt:
-                            open(fp, "w", encoding="utf-8", errors="surrogateescape").write(patched)
-                            print(f"Bypass aplicado en {fp}")
-            PYEOF
+            while IFS= read -r -d '' fp; do
+              sed -i -E 's/^[[:space:]]*\$\((error|warning)[[:space:]].*\) */# &/' "$fp"
+              echo "Bypass aplicado en $fp"
+            done < <(find . -path './out' -prune -o -name 'manual_hook_check.mk' -print0)
           fi
 
       - name: Compilar Image
@@ -317,12 +297,22 @@ jobs:
         id: report
         if: always()
         run: |
+          NOW=$(date +%s)
+          DUR=$(( NOW - ${T0:-$NOW} ))
           {
             echo "### Build FinaSU 5.4 (${{ job.status }})"
+            echo "- Inicio (UTC): ${START_UTC:-n/d} | Duración: $((DUR/60))m $((DUR%60))s"
             echo "- Kernel: \`${KERNEL_REPO}\` @ \`${{ inputs.kernel_ref }}\`"
             echo "- Defconfig: \`${{ inputs.defconfig }}\` | Hook mode: \`${{ inputs.hook_mode }}\`"
             echo "- FinaSU ref: \`${{ inputs.finasu_ref }}\`"
+            echo "- NoMount: \`${{ inputs.nomount_enable }}\` (resultado: \`${{ steps.nomount.outcome }}\`)"
             echo "- ZIP: \`${ZIP_NAME:-no generado}\`"
+            if [ -f "kernel/out/arch/arm64/boot/Image" ]; then
+              echo "- Image sha256: \`$(sha256sum kernel/out/arch/arm64/boot/Image | awk '{print $1}')\`"
+            fi
+            if [ -n "${ZIP_NAME:-}" ] && [ -f "$ZIP_NAME" ]; then
+              echo "- ZIP sha256: \`$(sha256sum "$ZIP_NAME" | awk '{print $1}')\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Subir artefacto y logs
