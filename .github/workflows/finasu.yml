@@ -1,0 +1,233 @@
+name: "Build 5.4 Non-GKI Kernel (FinaSU)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "Rama, tag o commit del kernel 5.4 non-GKI"
+        required: true
+        default: "dynamic-v2"
+        type: string
+      defconfig:
+        description: "Defconfig dentro de arch/arm64/configs"
+        required: true
+        default: "vendor/star_defconfig"
+        type: string
+      merge_qgki:
+        description: "Mezclar star_QGKI.config y xiaomi_QGKI.config"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+      finasu_ref:
+        description: "Rama, tag o SHA de LyraVoid/FinaSU"
+        required: true
+        default: "main"
+        type: string
+      nomount_enable:
+        description: "Integrar NoMount (con reversión si falla)"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      publish_release:
+        description: "Subir ZIP a GitHub Release"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+env:
+  DEVICE_CODENAME: star
+  KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
+  FINASU_REPO: https://github.com/LyraVoid/FinaSU.git
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+  NOMOUNT_SETUP_URL: https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
+  MERGE_CONFIG_FILES: "vendor/star_QGKI.config,vendor/xiaomi_QGKI.config"
+  KERNEL_DIR: ${{ github.workspace }}/kernel
+  CLANG_DIR: ${{ github.workspace }}/toolchains/clang
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  LOG_DIR: ${{ github.workspace }}/logs
+
+concurrency:
+  group: finasu-54-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - name: Preparar directorios y reloj
+        run: |
+          mkdir -p "$LOG_DIR" "$CLANG_DIR" "$CCACHE_DIR"
+          echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Checkout kernel 5.4
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.KERNEL_REPO }}
+          ref: ${{ inputs.kernel_ref }}
+          path: kernel
+          fetch-depth: 1
+
+      - name: Fix orden cpufreq (evita bootloop en star)
+        working-directory: kernel
+        run: |
+          python3 - <<'PYEOF'
+          import sys
+          p = "drivers/cpufreq/qcom-cpufreq-hw.c"
+          s = open(p).read()
+          anchor = "for_each_possible_cpu(cpu)\n\t\tspin_lock_init(&qcom_cpufreq_counter[cpu].lock);\n"
+          i, j = s.find(anchor), s.find("\tof_platform_populate(pdev->dev.of_node")
+          if i == -1 or j == -1:
+              sys.exit(0)
+          block = anchor + """
+          \trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);
+          \tif (rc) return rc;
+          \trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);
+          \tif (rc) return rc;
+          """
+          if s[i:j].count("cpufreq_register_driver") == 1:
+              open(p, "w").write(s[:i] + block + s[j:])
+          PYEOF
+
+      - name: Instalar dependencias y Clang 16.0.6
+        id: clang_cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CLANG_DIR }}
+          key: clang-16.0.6-zycromerz-u24
+
+      - name: Descargar Clang si no está en caché
+        if: steps.clang_cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            bc bison flex libssl-dev libelf-dev libncurses-dev python3 perl \
+            git curl ccache zip unzip zstd p7zip-full device-tree-compiler
+          curl -fL --retry 3 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          found=$(find "$CLANG_DIR" -maxdepth 3 -path '*/bin/clang' -print -quit)
+          test -n "$found"
+          CLANG_ROOT=$(dirname "$(dirname "$found")")
+          if [ "$CLANG_ROOT" != "$CLANG_DIR" ]; then
+            shopt -s dotglob && mv "$CLANG_ROOT"/* "$CLANG_DIR"/ && rmdir "$CLANG_ROOT"
+          fi
+
+      - name: Restaurar caché ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-finasu-54-${{ inputs.kernel_ref }}-${{ inputs.defconfig }}
+          restore-keys: |
+            ccache-finasu-54-${{ inputs.kernel_ref }}-
+            ccache-finasu-54-
+
+      - name: Integrar FinaSU (con verificación de estructura)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          rm -rf FinaSU_src KernelSU drivers/kernelsu
+          git clone --depth=1 -b "${{ inputs.finasu_ref }}" "$FINASU_REPO" FinaSU_src || \
+            (git clone --depth=1 "$FINASU_REPO" FinaSU_src && git -C FinaSU_src checkout "${{ inputs.finasu_ref }}")
+          if [ -d FinaSU_src/kernel ]; then
+            ln -sfn ../FinaSU_src/kernel drivers/kernelsu
+          elif [ -f FinaSU_src/Kbuild ] || [ -f FinaSU_src/Makefile ]; then
+            ln -sfn ../FinaSU_src drivers/kernelsu
+          else
+            echo "::error::Estructura de FinaSU no reconocida; revisa su setup/kernel dir"
+            exit 1
+          fi
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+      - name: Integrar NoMount (opcional, reversible)
+        id: nomount
+        if: inputs.nomount_enable == 'true'
+        continue-on-error: true
+        working-directory: kernel
+        run: |
+          git diff --binary > "$RUNNER_TEMP/pre.patch"
+          curl -fsSL --retry 3 "$NOMOUNT_SETUP_URL" -o /tmp/nm.sh
+          sh /tmp/nm.sh
+          test -d NoMount/kernel/src
+
+      - name: Revertir NoMount si falló
+        if: inputs.nomount_enable == 'true' && steps.nomount.outcome != 'success'
+        working-directory: kernel
+        run: |
+          git reset --hard HEAD
+          git apply --whitespace=nowarn "$RUNNER_TEMP/pre.patch" || true
+
+      - name: Configurar defconfig y KSU
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export PATH="$CLANG_DIR/bin:$PATH"
+          DEF="arch/arm64/configs/${{ inputs.defconfig }}"
+          test -f "$DEF"
+          sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEF"
+          make mrproper >/dev/null 2>&1 || true
+          git checkout -- . 2>/dev/null || true
+          MERGE=""
+          if [ "${{ inputs.merge_qgki }}" = "true" ]; then
+            for f in ${MERGE_CONFIG_FILES//,/ }; do
+              [ -f "arch/arm64/configs/$f" ] && MERGE="$MERGE $f"
+            done
+          fi
+          make O=out "${{ inputs.defconfig }}" $MERGE
+          scripts/config --file out/.config -e KSU -d KSU_TRACEPOINT_HOOK -d HEADERS_INSTALL -d UAPI_HEADER_TEST
+          if [ -d NoMount/kernel/src ] && grep -Rq 'config NOMOUNT' fs drivers kernel init security 2>/dev/null; then
+            scripts/config --file out/.config -e NOMOUNT
+          fi
+          make O=out olddefconfig
+          grep -q '^CONFIG_KSU=[ym]$' out/.config
+
+      - name: Compilar Image (falla rápido en errores reales)
+        working-directory: kernel
+        run: |
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export CCACHE_MAXSIZE=8G
+          ccache -z || true
+          make -j"$(nproc)" O=out Image \
+            CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS="-Wno-error -Wno-unused-function -Wno-unused-variable -Wno-frame-larger-than" \
+            2>&1 | tee "$LOG_DIR/build.log"
+          ccache -s || true
+          test -s out/arch/arm64/boot/Image
+
+      - name: Empaquetar AnyKernel3
+        run: |
+          set -euo pipefail
+          rm -rf ak3 && git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          cp kernel/out/arch/arm64/boot/Image ak3/Image
+          sed -i 's/^do\.devicecheck=.*/do.devicecheck=0/' ak3/anykernel.sh
+          ZIP="${DEVICE_CODENAME}-FinaSU-5.4-$(date -u +%Y%m%d%H%M%S).zip"
+          (cd ak3 && 7za a -tzip -mx9 "../$ZIP" ./* >/dev/null)
+          echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Subir artefacto y logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: finasu-54-${{ github.run_number }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            logs/*.log
+          if-no-files-found: ignore
+
+      - name: Publicar Release (opcional)
+        if: inputs.publish_release == 'true' && success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="finasu_54_${{ github.run_number }}"
+          gh release create "$TAG" "${{ env.ZIP_NAME }}" --title "FinaSU 5.4 (${{ env.DEVICE_CODENAME }}) #${{ github.run_number }}" --generate-notes || \
+            gh release upload "$TAG" "${{ env.ZIP_NAME }}" --clobber
