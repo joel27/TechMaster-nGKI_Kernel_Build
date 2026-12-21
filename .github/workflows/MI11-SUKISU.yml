@@ -300,31 +300,65 @@ jobs:
             [ "$NFN" -gt 0 ] || echo "[skip] el driver no usa strncpy_from_user_nofault"
           fi
 
-          echo "== ksu_su_compat_enabled (static key) =="
-          SUC="${DRV}/feature/sucompat.c"
-          SUCH="${DRV}/feature/sucompat.h"
-          if grep -rqsE 'extern[[:space:]]+struct[[:space:]]+static_key_true[[:space:]]+ksu_su_compat_enabled' fs include kernel mm security 2>/dev/null; then
-            if [ -f "$SUC" ] && [ -f "$SUCH" ]; then
-              if grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC"; then
-                echo "[skip] el driver ya lo define como static key"
-              elif grep -q '^bool ksu_su_compat_enabled __read_mostly = true;$' "$SUC"; then
-                sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
-                sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
-                sed -i 's|^    ksu_su_compat_enabled = enable;$|    if (enable) static_branch_enable(\&ksu_su_compat_enabled); else static_branch_disable(\&ksu_su_compat_enabled);|' "$SUC"
-                sed -i 's/if (!ksu_su_compat_enabled)/if (!static_key_enabled(\&ksu_su_compat_enabled))/' "$SUC"
-                sed -i 's/^extern bool ksu_su_compat_enabled;$/extern struct static_key_true ksu_su_compat_enabled;/' "$SUCH"
-                echo "[ok] ksu_su_compat_enabled convertido a static key"
-                OTROS=$(grep -rl 'ksu_su_compat_enabled' "$DRV" 2>/dev/null | grep -v 'feature/sucompat\.[ch]$' || true)
-                [ -z "$OTROS" ] || echo "::warning::otros archivos del driver usan ksu_su_compat_enabled como bool: $OTROS"
-              else
-                echo "::warning::sucompat.c no tiene la forma esperada de ksu_su_compat_enabled; no se toca"
-              fi
-            else
-              echo "[skip] sucompat.c/.h no existen en este driver"
-            fi
-          else
-            echo "[skip] el kernel no espera ksu_su_compat_enabled como static key"
-          fi
+          echo "== static keys que el kernel espera (extern struct static_key_*) =="
+          python3 - "$DRV" <<'PYEOF'
+          import re, sys
+          from pathlib import Path
+
+          drv = Path(sys.argv[1])
+          # 1) static keys ksu_* que el kernel (parche SUSFS) declara como extern
+          keys = {}
+          rx = re.compile(r'extern\s+struct\s+static_key_(true|false)\s+(ksu_\w+)\s*;')
+          for d in ('fs', 'include', 'kernel', 'mm', 'security', 'drivers/input', 'block'):
+              base = Path(d)
+              if not base.is_dir():
+                  continue
+              for f in base.rglob('*'):
+                  if f.suffix in ('.c', '.h') and f.is_file():
+                      for pol, nm in rx.findall(f.read_text(errors='replace')):
+                          keys[nm] = pol
+          if not keys:
+              print('[skip] el kernel no declara static keys ksu_*')
+              sys.exit(0)
+
+          SKIP = ('DEFINE_STATIC_KEY', 'static_key_true', 'static_key_false', 'static_key_enabled(', 'static_branch_')
+          files = [f for f in drv.rglob('*') if f.suffix in ('.c', '.h') and f.is_file()]
+          for nm, pol in sorted(keys.items()):
+              POL = pol.upper()
+              decl = re.compile(r'^(\s*)extern\s+bool\s+' + nm + r'\s*;', re.M)
+              dfn = re.compile(r'^(?:static\s+)?bool\s+' + nm + r'\b[^;=]*=\s*(true|false)\s*;', re.M)
+              assign = re.compile(r'^(\s*)' + nm + r'\s*=\s*([^;=]+);')
+              use = re.compile(r'(?<![&\w])' + nm + r'\b')
+              touched = []
+              for f in files:
+                  t = f.read_text(errors='replace')
+                  if nm not in t:
+                      continue
+                  o = t
+                  t = decl.sub(r'\1extern struct static_key_' + pol + ' ' + nm + ';', t)
+                  m = dfn.search(t)
+                  if m:
+                      if m.group(1) != pol:
+                          print(f'::warning::{nm}: el driver lo inicia en {m.group(1)} pero el kernel lo espera static_key_{pol}')
+                      t = dfn.sub('DEFINE_STATIC_KEY_' + POL + '(' + nm + ');', t)
+                  out = []
+                  for line in t.split('\n'):
+                      if nm in line and not any(k in line for k in SKIP):
+                          am = assign.match(line)
+                          if am:
+                              line = f'{am.group(1)}if ({am.group(2).strip()}) static_branch_enable(&{nm}); else static_branch_disable(&{nm});'
+                          else:
+                              line = use.sub('static_key_enabled(&' + nm + ')', line)
+                      out.append(line)
+                  t = '\n'.join(out)
+                  if t != o:
+                      f.write_text(t)
+                      touched.append(str(f))
+              if touched:
+                  print(f'[ok] {nm} -> static_key_{pol} en: ' + ', '.join(touched))
+              else:
+                  print(f'[skip] {nm}: sin cambios (el driver ya es static key o no lo usa)')
+          PYEOF
 
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
 
