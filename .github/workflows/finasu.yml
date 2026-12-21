@@ -266,16 +266,25 @@ jobs:
         run: |
           set -euo pipefail
           export ARCH=arm64 LLVM=1 LLVM_IAS=1
-          export PATH="$CLANG_DIR/bin:$PATH"
-          export CCACHE_MAXSIZE=8G
-          ccache -z || true
+          export PATH="$CLANG_DIR/bin:/usr/lib/ccache:$PATH"
+
+          if command -v ccache >/dev/null 2>&1; then
+            export CCACHE_MAXSIZE=8G
+            ccache -z || true
+            CC_CMD="ccache clang"
+          else
+            echo "::warning::ccache no encontrado; compilando con clang directo"
+            CC_CMD="clang"
+          fi
+
           make -j"$(nproc)" O=out Image \
-            CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            CC="$CC_CMD" LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
             KCFLAGS="-Wno-error -Wno-unused-function -Wno-unused-variable -Wno-frame-larger-than" \
             2>&1 | tee "$LOG_DIR/build.log"
-          ccache -s || true
+
+          command -v ccache >/dev/null 2>&1 && ccache -s || true
           test -s out/arch/arm64/boot/Image
 
       - name: Empaquetar AnyKernel3
