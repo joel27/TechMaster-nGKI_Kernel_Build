@@ -1,5 +1,5 @@
 name: 'Preparation for the official start of the compilation steps.'
-description: 'Clones the kernel source, configures packing tools and defconfig, and sets up KernelSU/KPM.'
+description: 'Clones the kernel source, configures packing tools and defconfig, and sets up KernelSU/FinaSU/KPM.'
 
 runs:
   using: 'composite'
@@ -15,7 +15,6 @@ runs:
         echo "::endgroup::"
         echo "[+] Kernel source code is cloned."
 
-        # Get Kernel Version (VERSION.PATCHLEVEL)
         KERNEL_VERSION=$(head -n 3 device_kernel/Makefile | grep -E '^(VERSION|PATCHLEVEL)' | awk '{print $3}' | paste -sd '.')
         FIRST_VERSION=$(echo "$KERNEL_VERSION" | cut -d '.' -f 1)
         SECOND_VERSION=$(echo "$KERNEL_VERSION" | cut -d '.' -f 2)
@@ -60,7 +59,7 @@ runs:
         if [[ "$PACK_METHOD" == "MKBOOTIMG" || "${DEFCONFIG_FROM_BOOT:-}" == "true" ]]; then
           cd "$GITHUB_WORKSPACE"
           git clone https://android.googlesource.com/platform/system/tools/mkbootimg "$GITHUB_WORKSPACE/mkboottools" -b main-kernel-build-2024 --depth=1
-          "$CURLX" "$BOOT_SOURCE" "$GITHUB_WORKSPACE/boot_source_${DEVICE_NAME}.img"
+          "${CURLX:-curl -fsSL}" "$BOOT_SOURCE" -o "$GITHUB_WORKSPACE/boot_source_${DEVICE_NAME}.img"
           echo "[+] Downloaded mkbootimg tools and boot image successfully!"
         fi
 
@@ -75,7 +74,7 @@ runs:
         DEFCONFIG_OUT="arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
 
         if [[ -n "${DEFCONFIG_SOURCE:-}" ]]; then
-          "$CURLX" "$DEFCONFIG_SOURCE" "$DEFCONFIG_OUT"
+          "${CURLX:-curl -fsSL}" "$DEFCONFIG_SOURCE" -o "$DEFCONFIG_OUT"
         elif [[ "${DEFCONFIG_FROM_BOOT:-}" == "true" ]]; then
           BOOT_IMG="$GITHUB_WORKSPACE/boot_source_${DEVICE_NAME}.img"
           if [[ ! -f "$BOOT_IMG" ]]; then
@@ -86,7 +85,7 @@ runs:
           mv "$GITHUB_WORKSPACE/out/kernel" "$GITHUB_WORKSPACE/device_kernel/Image"
           ./scripts/extract-ikconfig ./Image > "$DEFCONFIG_OUT"
         elif [[ -n "${DEFCONFIG_ORIGIN_IMAGE:-}" ]]; then
-          "$CURLX" "$DEFCONFIG_ORIGIN_IMAGE" ./Image
+          "${CURLX:-curl -fsSL}" "$DEFCONFIG_ORIGIN_IMAGE" -o ./Image
           ./scripts/extract-ikconfig ./Image > "$DEFCONFIG_OUT"
         fi
 
@@ -101,16 +100,16 @@ runs:
         bash clean_hook.sh
         echo "::endgroup::"
         echo "[+] Cleaned hook."
-        
+
     - name: Remove old KernelSU folders (keep SUSFS)
       if: env.SKIP_CLEAN_HOOK == 'true'
       shell: bash
       working-directory: device_kernel
       run: |
         set -euo pipefail
-        rm -rf drivers/kernelsu drivers/KernelSU KernelSU KernelSU-Next SukiSU_src
-        echo "[+] Old KernelSU folders removed (SUSFS and hooks untouched)."   
-        
+        rm -rf drivers/kernelsu drivers/KernelSU KernelSU KernelSU-Next FinaSU SukiSU_src
+        echo "[+] Old KernelSU folders removed (SUSFS and hooks untouched)."
+
     - name: Set KernelSU
       shell: bash
       working-directory: device_kernel
@@ -138,21 +137,32 @@ runs:
 
           case "${KERNELSU_METHOD:-manual}" in
             shell)
-              if ! curl -fsSL "$setup_url" | bash -s "$branch"; then
-                echo "::warning::Falló setup.sh desde '$setup_url'. Clonando fallback '$fallback_url'..."
-                git clone --depth=1 "$fallback_url" -b "$fallback_branch" "$folder"
+              if [[ -z "${setup_url:-}" ]] || ! curl -fsSL "$setup_url" | bash -s "$branch"; then
+                echo "::warning::Falló setup.sh desde '${setup_url:-}'. Clonando '$git_url' o fallback..."
+                if [[ -n "${git_url:-}" ]] && git ls-remote --exit-code "$git_url" >/dev/null 2>&1; then
+                  git clone --depth=1 "$git_url" -b "$branch" "$folder"
+                  if [[ -d "$folder/kernel" && ! -e "drivers/kernelsu" ]]; then
+                    ln -sf "../$folder/kernel" "drivers/kernelsu"
+                  fi
+                else
+                  git clone --depth=1 "$fallback_url" -b "$fallback_branch" "$folder"
+                fi
               fi
               ;;
             manual)
               clone_with_fallback
-              ln -sf "../$folder/kernel" "drivers/kernelsu"
-              grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-              grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+              if [[ -d "$folder/kernel" ]]; then
+                ln -sf "../$folder/kernel" "drivers/kernelsu"
+                grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+                grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+              fi
               echo "[+] KernelSU manual setup done."
               ;;
             only)
               clone_with_fallback
-              ln -sf "../$folder/kernel" "drivers/kernelsu"
+              if [[ -d "$folder/kernel" ]]; then
+                ln -sf "../$folder/kernel" "drivers/kernelsu"
+              fi
               ;;
             *)
               echo "::error::Invalid KERNELSU_METHOD: '${KERNELSU_METHOD:-}'. Expected 'shell', 'manual', or 'only'."
@@ -169,6 +179,8 @@ runs:
                 exit 1
               fi
               AUTHOR="RexxSU"; REPO="KernelSU"; ORIGIN_BRANCH="rebase"; KSU_BRANCH="rebase"; FOLDER="KernelSU"
+              SETUP_URL="https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh"
+              GIT_URL="https://github.com/${AUTHOR}/${REPO}.git"
               ;;
             rsuntk)
               if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
@@ -176,9 +188,13 @@ runs:
                 exit 1
               fi
               AUTHOR="rsuntk"; REPO="KernelSU"; ORIGIN_BRANCH="master"; KSU_BRANCH="master"; FOLDER="KernelSU"
+              SETUP_URL="https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh"
+              GIT_URL="https://github.com/${AUTHOR}/${REPO}.git"
               ;;
             sukisu)
               AUTHOR="joel27"; REPO="SukiSU-Nova"; ORIGIN_BRANCH="main"; KSU_BRANCH="builtin-new"; FOLDER="KernelSU"
+              SETUP_URL="https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh"
+              GIT_URL="https://github.com/${AUTHOR}/${REPO}.git"
               ;;
             next)
               if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
@@ -186,9 +202,20 @@ runs:
                 exit 1
               fi
               AUTHOR="KernelSU-Next"; REPO="KernelSU-Next"; ORIGIN_BRANCH="legacy"; KSU_BRANCH="legacy"; FOLDER="KernelSU-Next"
+              SETUP_URL="https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh"
+              GIT_URL="https://github.com/${AUTHOR}/${REPO}.git"
               ;;
             bakasu)
               AUTHOR="joel27"; REPO="BakaSU"; ORIGIN_BRANCH="main"; KSU_BRANCH="main"; FOLDER="KernelSU"
+              SETUP_URL="https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh"
+              GIT_URL="https://github.com/${AUTHOR}/${REPO}.git"
+              ;;
+            finasu)
+              GIT_URL="${KERNELSU_SOURCE:-https://github.com/LyraVoid/FinaSU.git}"
+              KSU_BRANCH="${KERNELSU_BRANCH:-master}"
+              FOLDER="FinaSU"
+              SETUP_URL="${GIT_URL%.git}/refs/heads/${KSU_BRANCH}/kernel/setup.sh"
+              SETUP_URL="${SETUP_URL/https:\/\/github.com\//https:\/\/raw.githubusercontent.com\/}"
               ;;
             *)
               echo "::error::Invalid KERNELSU_AUTO_FORK: '$KERNELSU_AUTO_FORK'."
@@ -196,15 +223,18 @@ runs:
               ;;
           esac
 
-          install_ksu \
-            "https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh" \
-            "https://github.com/${AUTHOR}/${REPO}.git" \
-            "$KSU_BRANCH" \
-            "$FOLDER"
+          install_ksu "$SETUP_URL" "$GIT_URL" "$KSU_BRANCH" "$FOLDER"
         else
           FOLDER="KernelSU"
-          [[ "${KERNELSU_SOURCE:-}" == *Next* ]] && FOLDER="KernelSU-Next"
-          install_ksu "$KERNELSU_SOURCE" "$KERNELSU_SOURCE" "$KERNELSU_BRANCH" "$FOLDER"
+          case "${KERNELSU_SOURCE:-}" in
+            *Next*) FOLDER="KernelSU-Next" ;;
+            *FinaSU*|*finasu*) FOLDER="FinaSU" ;;
+          esac
+          GIT_URL="${KERNELSU_SOURCE:-https://github.com/LyraVoid/FinaSU.git}"
+          KSU_BRANCH="${KERNELSU_BRANCH:-master}"
+          SETUP_URL="${GIT_URL%.git}/refs/heads/${KSU_BRANCH}/kernel/setup.sh"
+          SETUP_URL="${SETUP_URL/https:\/\/github.com\//https:\/\/raw.githubusercontent.com\/}"
+          install_ksu "$SETUP_URL" "$GIT_URL" "$KSU_BRANCH" "$FOLDER"
         fi
 
         echo "KERNELSU_METHOD=${KERNELSU_METHOD:-}" >> "$GITHUB_ENV"
@@ -228,7 +258,7 @@ runs:
         get_kpm_tools() {
           echo "[+] Detected set_memory."
           echo "CONFIG_KPM=y" >> "$DEFCONFIG_FILE"
-          "$CURLX" "$KPM_PATCH_SOURCE" patch
+          "${CURLX:-curl -fsSL}" "$KPM_PATCH_SOURCE" -o patch
 
           if [[ -f "patch" ]]; then
             chmod a+x patch
@@ -241,8 +271,8 @@ runs:
 
         get_kpatch_next_tools() {
           local repo="KernelSU-Next/KPatch-Next"
-          "$CURLX" "https://github.com/$repo/releases/latest/download/kpimg-linux" kpimg-linux
-          "$CURLX" "https://github.com/$repo/releases/latest/download/kptools-linux" kptools-linux
+          "${CURLX:-curl -fsSL}" "https://github.com/$repo/releases/latest/download/kpimg-linux" -o kpimg-linux
+          "${CURLX:-curl -fsSL}" "https://github.com/$repo/releases/latest/download/kptools-linux" -o kptools-linux
 
           if [[ -f "kptools-linux" ]]; then
             chmod a+x kptools-linux
@@ -284,7 +314,6 @@ runs:
 
         echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
 
-        # Manual hook when SUSFS is disabled
         if [[ "${KERNELSU_SOURCE:-}" == *rsuntk* || "${KERNELSU_SOURCE:-}" == *Next* || "${KERNELSU_SOURCE:-}" == *BakaSU* || \
               "${KERNELSU_AUTO_FORK:-}" == "rsuntk" || "${KERNELSU_AUTO_FORK:-}" == "next" || "${KERNELSU_AUTO_FORK:-}" == "bakasu" ]]; then
           if [[ "${SUSFS_ENABLE:-}" != "true" ]]; then
@@ -297,7 +326,9 @@ runs:
         fi
 
         if [[ "${KERNELSU_SOURCE:-}" == *SukiSU* || "${KERNELSU_SOURCE:-}" == *BakaSU* || \
-              "${KERNELSU_AUTO_FORK:-}" == "sukisu" || "${KERNELSU_AUTO_FORK:-}" == "bakasu" ]]; then
+              "${KERNELSU_SOURCE:-}" == *FinaSU* || "${KERNELSU_SOURCE:-}" == *finasu* || \
+              "${KERNELSU_AUTO_FORK:-}" == "sukisu" || "${KERNELSU_AUTO_FORK:-}" == "bakasu" || \
+              "${KERNELSU_AUTO_FORK:-}" == "finasu" ]]; then
           if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
             echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG_FILE"
           else
@@ -305,7 +336,6 @@ runs:
           fi
         fi
 
-        # KernelSU-Next allowlist workaround for kernels < 5.10
         if [[ "${KERNELSU_SOURCE:-}" == *Next* || "${KERNELSU_AUTO_FORK:-}" == "next" ]]; then
           if (( FIRST_VERSION < 5 || (FIRST_VERSION == 5 && SECOND_VERSION < 10) )); then
             echo "CONFIG_KSU_ALLOWLIST_WORKAROUND=y" >> "$DEFCONFIG_FILE"
