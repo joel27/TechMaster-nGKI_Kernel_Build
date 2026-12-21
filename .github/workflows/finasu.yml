@@ -228,26 +228,73 @@ jobs:
           grep -q '^CONFIG_KSU=[ym]$' out/.config
           grep -E 'CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK' out/.config || true
 
-      - name: Compatibilidad SELinux (fake_state / ksu_selinux_status_lock)
+      - name: Compatibilidad SELinux y hook ksu_handle_newfstat_ret (5.4)
         id: selinux
         working-directory: kernel
         run: |
           set -euo pipefail
-          HIDE=$(find -L FinaSU_src drivers/kernelsu -name selinux_hide.c -print -quit 2>/dev/null || true)
-          [ -n "$HIDE" ] || exit 0
-          for f in $(grep -rlE '\b(fake_state|ksu_selinux_status_lock)\b' --include='*.c' FinaSU_src drivers/kernelsu 2>/dev/null | sort -u); do
-            sed -i -E 's/^([[:space:]]*)static[[:space:]]+([^;=(]*\b(fake_state|ksu_selinux_status_lock)\b)/\1\2/' "$f"
-          done
-          if ! grep -qE '^struct[[:space:]]+selinux_state[[:space:]]+fake_state\b' "$HIDE"; then
-            last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
-            last=${last:-1}
-            awk -v n="$last" '{print} NR==n{print "struct selinux_state fake_state;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+          HIDE=$(find -L FinaSU_src KernelSU drivers/kernelsu -name selinux_hide.c -print -quit 2>/dev/null || true)
+          if [ -n "$HIDE" ]; then
+            for f in $(grep -rlE '\b(fake_state|ksu_selinux_status_lock)\b' --include='*.c' FinaSU_src KernelSU drivers/kernelsu 2>/dev/null | sort -u); do
+              sed -i -E 's/^([[:space:]]*)static[[:space:]]+([^;=(]*\b(fake_state|ksu_selinux_status_lock)\b)/\1\2/' "$f"
+            done
+            if ! grep -qE '^struct[[:space:]]+selinux_state[[:space:]]+fake_state\b' "$HIDE"; then
+              last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
+              last=${last:-1}
+              awk -v n="$last" '{print} NR==n{print "struct selinux_state fake_state;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+            fi
+            if ! grep -qE '^struct[[:space:]]+mutex[[:space:]]*\*[[:space:]]*ksu_selinux_status_lock\b' "$HIDE"; then
+              last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
+              last=${last:-1}
+              awk -v n="$last" '{print} NR==n{print "struct mutex *ksu_selinux_status_lock = NULL;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+            fi
           fi
-          if ! grep -qE '^struct[[:space:]]+mutex[[:space:]]*\*[[:space:]]*ksu_selinux_status_lock\b' "$HIDE"; then
-            last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
-            last=${last:-1}
-            awk -v n="$last" '{print} NR==n{print "struct mutex *ksu_selinux_status_lock = NULL;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
-          fi
+
+          python3 - <<'PYEOF'
+          import os, re
+
+          stat_path = "fs/stat.c"
+          if not os.path.exists(stat_path):
+              raise SystemExit("fs/stat.c no encontrado")
+
+          s = open(stat_path, encoding="utf-8", errors="surrogateescape").read()
+
+          if "ksu_handle_newfstat_ret" in s:
+              print("ksu_handle_newfstat_ret ya está presente en fs/stat.c")
+              raise SystemExit(0)
+
+          decl = (
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_newfstat_ret(int *fd, struct filename **filename, "
+              "struct stat __user **statbuf, int *flag);\n"
+              "#endif\n"
+          )
+          if "ksu_handle_stat" in s:
+              s = re.sub(
+                  r'(extern\s+int\s+ksu_handle_stat\([^\n;]*\);\s*)',
+                  r'\1' + decl,
+                  s,
+                  count=1,
+              )
+
+          hook_call = (
+              "\t#ifdef CONFIG_KSU\n"
+              "\tksu_handle_newfstat_ret(&dfd, &filename, &statbuf, &flag);\n"
+              "\t#endif\n"
+          )
+          pat = re.compile(r'(ksu_handle_stat\([^\n;]*\);\s*)')
+          m = pat.search(s)
+          if m:
+              idx = s.find("\n\treturn ", m.end())
+              if idx != -1:
+                  s = s[:idx] + "\n" + hook_call + s[idx:]
+                  open(stat_path, "w", encoding="utf-8", errors="surrogateescape").write(s)
+                  print("Insertado ksu_handle_newfstat_ret en fs/stat.c")
+              else:
+                  print("::warning::No se encontró punto de retorno claro tras ksu_handle_stat en fs/stat.c")
+          else:
+              print("::warning::No se encontró ksu_handle_stat en fs/stat.c; revisa manual_hook_check.mk")
+          PYEOF
 
       - name: Compilar Image
         id: build
