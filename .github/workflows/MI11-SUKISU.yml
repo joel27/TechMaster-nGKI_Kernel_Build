@@ -14,7 +14,7 @@ env:
   EXTRA_CMDS: 'LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
 
   KERNEL_SOURCE: "https://github.com/joel27/android_kernel_xiaomi_sm8350-hyperos.git"
-  KERNEL_BRANCH: "limpia-sin-susfs"
+  KERNEL_BRANCH: "HOS4-A17"
 
   CLANG_SOURCE: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz"
   CLANG_BRANCH: ""
@@ -197,7 +197,7 @@ jobs:
             echo "== lineas con susfs que SI quedaron en cada archivo con .rej =="
             for f in $REJ; do
               t="${f%.rej}"
-              echo "$t: $(grep -c -i susfs "$t" 2>/dev/null || echo 0)"
+              echo "$t: $(grep -c -i susfs "$t" 2>/dev/null || true)"
             done
             for f in $REJ; do
               echo "=== $f ==="
@@ -239,8 +239,7 @@ jobs:
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # --- Adaptaciones del driver KernelSU/SukiSU -> kernel < 5.10 (sobre el driver real) ---
-          # Se aplican solo si hacen falta; si ya estan hechas o no corresponden, se saltan.
+          # --- Adaptaciones del driver -> kernel 5.4: se aplican SOLO si el kernel las necesita ---
           DRV=$(readlink -f drivers/kernelsu)
           echo "drivers/kernelsu -> ${DRV}"
           TOP=$(git -C "$DRV" rev-parse --show-toplevel 2>/dev/null || true)
@@ -250,29 +249,64 @@ jobs:
           else
             echo "Driver sin repo propio (copiado dentro del kernel)"
           fi
-          KMAJ=$(awk '/^VERSION[ \t]*=/{print $3; exit}' Makefile)
-          KMIN=$(awk '/^PATCHLEVEL[ \t]*=/{print $3; exit}' Makefile)
-          echo "Kernel base: ${KMAJ}.${KMIN}"
-          if [ -d "$DRV" ] && { [ "$KMAJ" -lt 5 ] || { [ "$KMAJ" -eq 5 ] && [ "$KMIN" -lt 10 ]; }; }; then
-            echo "== Adaptacion 5.4: static_call.h =="
-            KIH="${DRV}/kernel_includes.h"
-            if [ -f "$KIH" ] && grep -q '^#include <linux/static_call.h>' "$KIH"; then
-              if grep -B1 '^#include <linux/static_call.h>' "$KIH" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
-                echo "[skip] static_call.h ya esta protegido"
-              else
-                sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$KIH"
-                echo "[ok] static_call.h protegido con KERNEL_VERSION(5, 10, 0)"
-              fi
-            else
-              echo "[skip] static_call.h: este driver no lo incluye"
-            fi
+          echo "Kernel base: $(awk '/^VERSION[ \t]*=/{print $3; exit}' Makefile).$(awk '/^PATCHLEVEL[ \t]*=/{print $3; exit}' Makefile)"
 
-            echo "== Adaptacion 5.4: ksu_su_compat_enabled =="
-            SUC="${DRV}/feature/sucompat.c"
-            SUCH="${DRV}/feature/sucompat.h"
+          echo "== linux/pgtable.h =="
+          if [ -f include/linux/pgtable.h ]; then
+            echo "[skip] el kernel ya trae linux/pgtable.h"
+          else
+            PGN=0
+            for F in $(grep -rlE '^[[:space:]]*#[[:space:]]*include <linux/pgtable.h>' "$DRV" 2>/dev/null || true); do
+              sed -i -E 's|^([[:space:]]*#[[:space:]]*include )<linux/pgtable.h>|\1<asm/pgtable.h>|' "$F"
+              echo "[ok] pgtable.h -> asm/pgtable.h en $F"
+              PGN=$((PGN+1))
+            done
+            [ "$PGN" -gt 0 ] || echo "[skip] el driver no incluye linux/pgtable.h"
+          fi
+
+          echo "== linux/static_call.h =="
+          if [ -f include/linux/static_call.h ]; then
+            echo "[skip] el kernel ya trae linux/static_call.h"
+          else
+            SCN=0
+            for F in $(grep -rlE '^#include <linux/static_call.h>' "$DRV" 2>/dev/null || true); do
+              if grep -B1 '^#include <linux/static_call.h>' "$F" | grep -q 'KERNEL_VERSION(5, 10, 0)'; then
+                echo "[skip] $F ya lo protege"
+              else
+                sed -i 's|^#include <linux/static_call.h>$|#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n#include <linux/static_call.h>\n#endif|' "$F"
+                echo "[ok] static_call.h protegido con KERNEL_VERSION(5, 10, 0) en $F"
+                SCN=$((SCN+1))
+              fi
+            done
+            [ "$SCN" -gt 0 ] || echo "[skip] nada que proteger"
+          fi
+
+          echo "== strncpy_from_user_nofault =="
+          if grep -rqs 'strncpy_from_user_nofault' include/linux; then
+            echo "[skip] el kernel ya declara strncpy_from_user_nofault"
+          else
+            if grep -qs 'strncpy_from_unsafe_user' include/linux/uaccess.h; then
+              REPL="strncpy_from_unsafe_user"
+            else
+              REPL="strncpy_from_user"
+            fi
+            NFN=0
+            for F in $(grep -rlE '\bstrncpy_from_user_nofault\(' "$DRV" 2>/dev/null || true); do
+              sed -i "s/\bstrncpy_from_user_nofault(/${REPL}(/g" "$F"
+              grep -q '#include <linux/uaccess.h>' "$F" || sed -i '1i #include <linux/uaccess.h>' "$F"
+              echo "[ok] strncpy_from_user_nofault -> ${REPL} en $F"
+              NFN=$((NFN+1))
+            done
+            [ "$NFN" -gt 0 ] || echo "[skip] el driver no usa strncpy_from_user_nofault"
+          fi
+
+          echo "== ksu_su_compat_enabled (static key) =="
+          SUC="${DRV}/feature/sucompat.c"
+          SUCH="${DRV}/feature/sucompat.h"
+          if grep -rqsE 'extern[[:space:]]+struct[[:space:]]+static_key_true[[:space:]]+ksu_su_compat_enabled' fs include kernel mm security 2>/dev/null; then
             if [ -f "$SUC" ] && [ -f "$SUCH" ]; then
               if grep -q 'DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);' "$SUC"; then
-                echo "[skip] ksu_su_compat_enabled ya es static key"
+                echo "[skip] el driver ya lo define como static key"
               elif grep -q '^bool ksu_su_compat_enabled __read_mostly = true;$' "$SUC"; then
                 sed -i 's/^bool ksu_su_compat_enabled __read_mostly = true;$/DEFINE_STATIC_KEY_TRUE(ksu_su_compat_enabled);/' "$SUC"
                 sed -i 's/\*value = ksu_su_compat_enabled ? 1 : 0;/*value = static_key_enabled(\&ksu_su_compat_enabled) ? 1 : 0;/' "$SUC"
@@ -280,43 +314,86 @@ jobs:
                 sed -i 's/if (!ksu_su_compat_enabled)/if (!static_key_enabled(\&ksu_su_compat_enabled))/' "$SUC"
                 sed -i 's/^extern bool ksu_su_compat_enabled;$/extern struct static_key_true ksu_su_compat_enabled;/' "$SUCH"
                 echo "[ok] ksu_su_compat_enabled convertido a static key"
+                OTROS=$(grep -rl 'ksu_su_compat_enabled' "$DRV" 2>/dev/null | grep -v 'feature/sucompat\.[ch]$' || true)
+                [ -z "$OTROS" ] || echo "::warning::otros archivos del driver usan ksu_su_compat_enabled como bool: $OTROS"
               else
                 echo "::warning::sucompat.c no tiene la forma esperada de ksu_su_compat_enabled; no se toca"
               fi
             else
               echo "[skip] sucompat.c/.h no existen en este driver"
             fi
-
-            echo "== Adaptacion 5.4: sulog/event.c =="
-            EVENT="${DRV}/sulog/event.c"
-            if [ -f "$EVENT" ]; then
-              if ! grep -q '#include <linux/uaccess.h>' "$EVENT"; then
-                sed -i '1i #include <linux/uaccess.h>' "$EVENT"
-                echo "[ok] agregado uaccess.h"
-              fi
-              if grep -q '\bstrncpy_from_user_nofault(' "$EVENT"; then
-                sed -i 's/\bstrncpy_from_user_nofault(/strncpy_from_user(/g' "$EVENT"
-                echo "[ok] strncpy_from_user_nofault -> strncpy_from_user"
-              else
-                echo "[skip] event.c sin strncpy_from_user_nofault"
-              fi
-            else
-              echo "[skip] sulog/event.c no existe en este driver"
-            fi
-
-            echo "== Adaptacion 5.4: linux/pgtable.h =="
-            PGN=0
-            for PGF in $(grep -rlE '^#include <linux/pgtable.h>' ${DRV} 2>/dev/null || true); do
-              sed -i 's|^#include <linux/pgtable.h>$|#include <asm/pgtable.h>|' "$PGF"
-              echo "[ok] pgtable.h -> asm/pgtable.h en $PGF"
-              PGN=$((PGN+1))
-            done
-            [ "$PGN" -gt 0 ] || echo "[skip] ningun archivo incluye linux/pgtable.h"
           else
-            echo "Adaptaciones 5.4: no aplican (kernel >= 5.10 o no hay driver); se saltan"
+            echo "[skip] el kernel no espera ksu_su_compat_enabled como static key"
           fi
 
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
+
+      - name: 🔧 Exportar símbolos selinux_hide del driver (parche SUSFS de SELinux)
+        id: ksu_hide_exports
+        working-directory: device_kernel
+        run: |
+          set -euo pipefail
+          # Idempotente: si el driver ya exporta los símbolos, no toca nada.
+          # Va DESPUÉS del paso "Asegurar drivers/kernelsu" y ANTES de "Build Process".
+          python3 - <<'PYEOF'
+          import re, sys
+          from pathlib import Path
+
+          drv = Path('drivers/kernelsu').resolve()
+          hide = next(drv.rglob('selinux_hide.c'), None)
+          if hide is None:
+              sys.exit('::error::no encuentro selinux_hide.c dentro de drivers/kernelsu')
+
+          # Simbolos que security/selinux/{selinuxfs,hooks}.c (parche SUSFS) busca como externos
+          EXPORT = [
+              'ksu_selinux_hide_enabled', 'ksu_selinux_hide_running', 'ksu_selinux_status_lock',
+              'fake_status', 'fake_status_initialize_key', 'initialize_fake_status',
+          ]
+          # Si el driver no los trae, se puede crear un valor inocuo (NULL / false)
+          FALLBACK = {
+              'ksu_selinux_status_lock': 'struct mutex *ksu_selinux_status_lock; /* NULL: el kernel salta el lock */',
+              'ksu_selinux_hide_enabled': 'bool ksu_selinux_hide_enabled __read_mostly;',
+          }
+
+          def unstatic(text, name):
+              rx = re.compile(r'^static[ \t]+(?=(?:[\w \t\*]*?[ \t\*]|DEFINE_\w+\([ \t]*)' + re.escape(name) + r'\b)', re.M)
+              return rx.subn('', text)
+
+          def is_defined(name, files):
+              rx = re.compile(r'^(?!static\b|extern\b)(?:[\w \t\*]*?[ \t\*]|DEFINE_\w+\([ \t]*)'
+                              + re.escape(name) + r'\b[ \t]*(?:__read_mostly[ \t]*)?(?:=|;|\[|\(|\))', re.M)
+              return any(rx.search(f.read_text(errors='replace')) for f in files)
+
+          text = hide.read_text(errors='replace')
+          orig = text
+          for n in EXPORT:
+              text, k = unstatic(text, n)
+              if k:
+                  print(f'[export] {n}: quitado "static" ({k} linea/s)')
+          if text != orig:
+              hide.write_text(text)
+
+          if re.search(r'DEFINE_MUTEX\([ \t]*ksu_selinux_status_lock\b|^(?:static[ \t]+)?struct[ \t]+mutex[ \t]+ksu_selinux_status_lock\b', text, re.M):
+              sys.exit('::error::ksu_selinux_status_lock es un mutex (objeto) en el driver, pero el kernel lo declara como "struct mutex *". Cambia el extern/uso en selinuxfs.c o usa un driver que lo defina como puntero.')
+
+          files = [p for p in drv.rglob('*.c')] + list(Path('security/selinux').glob('*.c'))
+          extra = []
+          for n in EXPORT:
+              if is_defined(n, files):
+                  print(f'[ok]     {n}: definido sin static')
+              elif n in FALLBACK:
+                  print(f'::warning::{n} no existe en el driver; creo fallback inocuo: {FALLBACK[n]}')
+                  extra.append(FALLBACK[n])
+              else:
+                  sys.exit(f'::error::{n} no existe en el driver ({hide}). El driver pineado no es compatible con el parche SELinux del kernel.')
+
+          if extra:
+              hide.write_text(hide.read_text() +
+                  '\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/mutex.h>\n' + '\n'.join(extra) + '\n#endif\n')
+          PYEOF
+          echo "== definiciones resultantes en el driver =="
+          grep -rn -E 'ksu_selinux_hide_(enabled|running)|ksu_selinux_status_lock|fake_status|initialize_fake_status' \
+            drivers/kernelsu/feature/selinux_hide.c || true
 
       - name: Diagnose fs/stat.c return-type build break (read-only)
         working-directory: device_kernel
