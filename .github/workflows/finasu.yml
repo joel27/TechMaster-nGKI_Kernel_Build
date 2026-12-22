@@ -345,7 +345,11 @@ jobs:
               "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
           }
 
+          sec_h = os.path.join(KERNEL_ROOT, "include/linux/seccomp.h")
+          has_filter_count = os.path.exists(sec_h) and "filter_count" in open(sec_h, errors="replace").read()
+
           done = {
+              "filter_count": 0,
               "compat_included": 0,
               "put_task_struct_hdr": 0,
               "pgtable": 0,
@@ -383,6 +387,11 @@ jobs:
 
                   s, n = re.subn(r"#include <linux/minmax\.h>[^\n]*\n", "", s)
                   done["minmax_removed"] += n
+
+                  # seccomp.filter_count (5.9+) no existe en 5.4
+                  if not has_filter_count:
+                      s, n = re.subn(r"atomic_set\(\s*&[\w.>-]*seccomp\.filter_count\s*,[^;]*\);", "do { } while (0);", s)
+                      done["filter_count"] += n
 
                   for old, new in RENAME.items():
                       if kernel_has(old):
