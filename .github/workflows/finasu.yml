@@ -137,6 +137,7 @@ jobs:
               "copy_from_kernel_nofault": "probe_kernel_read",
               "copy_to_kernel_nofault": "probe_kernel_write",
               "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
+              "TWA_RESUME": "true",
           }
 
           SHIM_MOUNT = (
@@ -161,6 +162,32 @@ jobs:
               '}\n'
           )
 
+          SHIM_FSNOTIFY = (
+              'static int ksu_handle_event_54(struct fsnotify_group *group,\n'
+              '                               struct inode *inode,\n'
+              '                               u32 mask, const void *data, int data_type,\n'
+              '                               const struct qstr *file_name, u32 cookie,\n'
+              '                               struct fsnotify_iter_info *iter_info)\n'
+              '{\n'
+              '    struct fsnotify_mark *mark = NULL;\n'
+              '#ifdef fsnotify_foreach_obj_type\n'
+              '    int type;\n'
+              '    if (iter_info) {\n'
+              '        fsnotify_foreach_obj_type(type) {\n'
+              '            if (iter_info->marks[type]) {\n'
+              '                mark = iter_info->marks[type];\n'
+              '                break;\n'
+              '            }\n'
+              '        }\n'
+              '    }\n'
+              '#else\n'
+              '    if (iter_info)\n'
+              '        mark = iter_info->marks[FSNOTIFY_OBJ_TYPE_INODE];\n'
+              '#endif\n'
+              '    return ksu_handle_inode_event(mark, mask, inode, NULL, file_name, cookie);\n'
+              '}\n'
+          )
+
           def inject_anon_shim(text: str) -> str:
               text = re.sub(
                   r"static inline int ksu_security_inode_init_security_anon_54\b.*?\n\}\n",
@@ -182,7 +209,7 @@ jobs:
                   return text[:pos] + "\n" + SHIM_ANON + "\n" + text[pos:]
               return SHIM_ANON + "\n" + text
 
-          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0}
+          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0, "fsnotify": 0}
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -232,6 +259,22 @@ jobs:
                           if "static inline int ksu_security_inode_init_security_anon_54(" not in s:
                               print("::error::No se pudo inyectar SHIM_ANON en file_wrapper.c")
                               sys.exit(1)
+                  if f == "pkg_observer.c":
+                      if re.search(r"\.handle_inode_event\s*=\s*ksu_handle_inode_event\s*,", s):
+                          if "ksu_handle_event_54" not in s:
+                              s = re.sub(
+                                  r"(static\s+const\s+struct\s+fsnotify_ops\s+ksu_ops\s*=\s*\{)",
+                                  SHIM_FSNOTIFY + "\n" + r"\1",
+                                  s,
+                                  count=1,
+                              )
+                          s = re.sub(
+                              r"\.handle_inode_event\s*=\s*ksu_handle_inode_event\s*,",
+                              ".handle_event = ksu_handle_event_54,",
+                              s,
+                              count=1,
+                          )
+                          done["fsnotify"] += 1
                   if s != o:
                       open(p, "w").write(s)
 
