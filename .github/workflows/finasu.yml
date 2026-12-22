@@ -115,6 +115,10 @@ jobs:
         id: ready
         uses: ./.github/workflows/build-ready
 
+      # ============================================================
+      # COMPATIBILIDAD FinaSU (5.10+) → kernel 5.4
+      # Idempotente: si el archivo ya está parcheado, no hace nada.
+      # ============================================================
       - name: 🛠️ Compatibilidad FinaSU con 5.4
         id: finasu_54
         shell: bash
@@ -124,6 +128,7 @@ jobs:
           python3 - <<'PY'
           import os, re, sys
 
+          KERNEL_ROOT = os.getcwd()
           root = next(
               (os.path.realpath(d) for d in ("drivers/kernelsu", "FinaSU/kernel", "KernelSU/kernel") if os.path.isdir(d)),
               None,
@@ -132,14 +137,136 @@ jobs:
               print("::error::no encuentro el código de FinaSU")
               sys.exit(1)
 
-          RENAME = {
-              "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
-              "copy_from_kernel_nofault": "probe_kernel_read",
-              "copy_to_kernel_nofault": "probe_kernel_write",
-              "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
-              "TWA_RESUME": "true",
-          }
+          print(f"📂 FinaSU root: {root}")
 
+          # ------------------------------------------------------------
+          # 1) Compat header (macro shims para 5.4). Se autoincluye.
+          # ------------------------------------------------------------
+          COMPAT_HEADER = r'''/* SPDX-License-Identifier: GPL-2.0 */
+/* Auto-generated: FinaSU → kernel 5.4 compatibility shims */
+#ifndef __KSU_COMPAT_54_H
+#define __KSU_COMPAT_54_H
+
+#include <linux/version.h>
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
+
+/* ---- mmap_lock (5.8+) ---- */
+#ifndef mmap_read_lock
+#define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)
+#endif
+#ifndef mmap_write_lock
+#define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)
+#endif
+#ifndef mmap_read_unlock
+#define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)
+#endif
+#ifndef mmap_write_unlock
+#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)
+#endif
+
+/* ---- task_work notify flags ---- */
+#ifndef TWA_RESUME
+#define TWA_RESUME true
+#endif
+#ifndef TWA_SIGNAL
+#define TWA_SIGNAL false
+#endif
+#ifndef TWA_NONE
+#define TWA_NONE false
+#endif
+
+/* ---- __is_constexpr (5.10+) ---- */
+#ifndef __is_constexpr
+#define __is_constexpr(x) \
+	(sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+#endif
+
+/* ---- tasklet_setup / from_tasklet (5.9+) ---- */
+#ifndef tasklet_setup
+#define tasklet_setup(t, cb) tasklet_init(t, (void (*)(unsigned long))(cb), (unsigned long)(t))
+#endif
+#ifndef from_tasklet
+#define from_tasklet(var, cb, field) container_of(cb, typeof(*var), field)
+#endif
+
+/* ---- nofault helpers (5.8+) ---- */
+#ifndef strncpy_from_user_nofault
+#define strncpy_from_user_nofault strncpy_from_unsafe_user
+#endif
+#ifndef copy_from_kernel_nofault
+#define copy_from_kernel_nofault probe_kernel_read
+#endif
+#ifndef copy_to_kernel_nofault
+#define copy_to_kernel_nofault probe_kernel_write
+#endif
+
+/* ---- seccomp ---- */
+#ifndef SECCOMP_ARCH_NATIVE_NR
+#define SECCOMP_ARCH_NATIVE_NR NR_syscalls
+#endif
+
+#endif /* LINUX_VERSION_CODE < 5.11 */
+
+#endif /* __KSU_COMPAT_54_H */
+'''
+
+          compat_path = os.path.join(KERNEL_ROOT, "include/linux/ksu_compat_54.h")
+          os.makedirs(os.path.dirname(compat_path), exist_ok=True)
+          with open(compat_path, "w") as fh:
+              fh.write(COMPAT_HEADER)
+          print(f"✅ Compat header: {compat_path}")
+
+          # ------------------------------------------------------------
+          # 2) Helpers de inserción (idempotentes)
+          # ------------------------------------------------------------
+          def inject_after_includes(text: str, block: str) -> str:
+              """Inserta `block` después del último #include (o al inicio si no hay)."""
+              # Idempotencia: la primera línea del bloque no debe existir ya.
+              first_line = block.strip().splitlines()[0].strip()
+              if first_line and first_line in text:
+                  return text
+              matches = list(re.finditer(r"^#include[^\n]*\n", text, flags=re.M))
+              if matches:
+                  pos = matches[-1].end()
+                  return text[:pos] + block + text[pos:]
+              return block + text
+
+          def prepend_after_header_comment(text: str, block: str) -> str:
+              """Inserta `block` justo después del bloque inicial de comentarios."""
+              first_line = block.strip().splitlines()[0].strip()
+              if first_line and first_line in text:
+                  return text
+              lines = text.split("\n")
+              insert_pos = 0
+              in_block_comment = False
+              for i, line in enumerate(lines):
+                  st = line.strip()
+                  if in_block_comment:
+                      if "*/" in st:
+                          in_block_comment = False
+                          insert_pos = i + 1
+                      continue
+                  if st.startswith("/*"):
+                      if "*/" not in st:
+                          in_block_comment = True
+                      else:
+                          insert_pos = i + 1
+                      continue
+                  if st.startswith("//"):
+                      insert_pos = i + 1
+                      continue
+                  if st == "" or st.startswith(("#ifndef", "#define", "#if", "#pragma", "#endif", "#else", "#elif")):
+                      continue
+                  if insert_pos == 0:
+                      insert_pos = i
+                  break
+              lines.insert(insert_pos, block.rstrip("\n"))
+              return "\n".join(lines)
+
+          # ------------------------------------------------------------
+          # 3) Shims especiales (no se pueden cubrir con macro simple)
+          # ------------------------------------------------------------
           SHIM_MOUNT = (
               '#include <linux/uaccess.h>\n'
               'static int ksu_make_root_private_54(void)\n'
@@ -188,86 +315,118 @@ jobs:
               '}\n'
           )
 
-          def inject_anon_shim(text: str) -> str:
-              text = re.sub(
-                  r"static inline int ksu_security_inode_init_security_anon_54\b.*?\n\}\n",
-                  "",
-                  text,
-                  flags=re.S,
-              )
-              call_match = re.search(r"^[ \t]*[^\n]*\bksu_security_inode_init_security_anon_54\s*\(", text, flags=re.M)
-              fn_starts = [m.start() for m in re.finditer(r"^[a-zA-Z_][a-zA-Z0-9_ *\t]+\([^{;]*\)\s*\{", text, flags=re.M)]
-              if call_match:
-                  target_pos = 0
-                  for pos in fn_starts:
-                      if pos < call_match.start():
-                          target_pos = pos
-                  return text[:target_pos] + SHIM_ANON + "\n" + text[target_pos:]
-              matches = list(re.finditer(r"^#include[^\n]*\n", text, flags=re.M))
-              if matches:
-                  pos = matches[-1].end()
-                  return text[:pos] + "\n" + SHIM_ANON + "\n" + text[pos:]
-              return SHIM_ANON + "\n" + text
+          # ------------------------------------------------------------
+          # 4) RENAME dict (fallback regex por si el compat header no aplica)
+          # ------------------------------------------------------------
+          RENAME = {
+              "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
+              "copy_from_kernel_nofault": "probe_kernel_read",
+              "copy_to_kernel_nofault": "probe_kernel_write",
+              "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
+          }
 
+          # ------------------------------------------------------------
+          # 5) Walk y aplicación de todo
+          # ------------------------------------------------------------
           done = {
+              "compat_included": 0,
+              "put_task_struct_hdr": 0,
               "pgtable": 0,
+              "minmax_removed": 0,
               "path_mount": 0,
               "anon_sec": 0,
               "seccomp_nr": 0,
               "fsnotify": 0,
-              "put_task_struct_header": 0,
+              "do_faccessat": 0,
+              "rename_calls": 0,
           }
 
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
-              for f in files:
-                  if not f.endswith((".c", ".h")):
+              for fn in files:
+                  if not fn.endswith((".c", ".h")):
                       continue
-                  p = os.path.join(dp, f)
-                  s = o = open(p, errors="replace").read()
-                  for old, new in RENAME.items():
-                      s, cnt = re.subn(r"\b%s\b" % old, new, s)
-                      if old == "SECCOMP_ARCH_NATIVE_NR":
-                          done["seccomp_nr"] += cnt
+                  p = os.path.join(dp, fn)
+                  s = orig = open(p, errors="replace").read()
+
+                  # --- 5a) Compat header (SIEMPRE, idempotente) ---
+                  if "#include <linux/ksu_compat_54.h>" not in s:
+                      s = prepend_after_header_comment(s, "#include <linux/ksu_compat_54.h>")
+                      done["compat_included"] += 1
+
+                  # --- 5b) put_task_struct: forzar <linux/sched/task.h> ---
+                  #   No comprobar sched.h: en 5.4 sched.h NO arrastra task.h
+                  #   en este kernel específico (verificado por el error del build).
+                  if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s:
+                      s = inject_after_includes(s, "#include <linux/sched/task.h>\n")
+                      done["put_task_struct_hdr"] += 1
+
+                  # --- 5c) pgtable: <linux/pgtable.h> → <asm/pgtable.h> (5.8+) ---
                   s, n = re.subn(r"#include <linux/pgtable\.h>", "#include <asm/pgtable.h>", s)
                   done["pgtable"] += n
-                  s = re.sub(r"#include <linux/minmax\.h>\n", "", s)
+
+                  # --- 5d) <linux/minmax.h> (5.6+) no existe en 5.4 ---
+                  s, n = re.subn(r"#include <linux/minmax\.h>[^\n]*\n", "", s)
+                  done["minmax_removed"] += n
+
+                  # --- 5e) RENAME fallback (por si el macro del header no aplica) ---
+                  for old, new in RENAME.items():
+                      s, cnt = re.subn(r"\b%s\b" % old, new, s)
+                      done["rename_calls"] += cnt
+
+                  # --- 5f) seccomp_cache NR_syscalls ---
                   if (
-                      f == "seccomp_cache.c"
+                      fn == "seccomp_cache.c"
                       and "NR_syscalls" in s
                       and "#include <asm/unistd.h>" not in s
                       and "#include <linux/unistd.h>" not in s
                   ):
-                      matches = list(re.finditer(r"^#include[^\n]*\n", s, flags=re.M))
-                      if matches:
-                          pos = matches[-1].end()
-                          s = s[:pos] + "#include <asm/unistd.h>\n" + s[pos:]
-                      else:
-                          s = "#include <asm/unistd.h>\n" + s
-                  if f == "su_mount_ns.c":
-                      s, n = re.subn(
+                      s = inject_after_includes(s, "#include <asm/unistd.h>\n")
+                      done["seccomp_nr"] += 1
+
+                  # --- 5g) do_faccessat con 4 args (5.8+) ---
+                  if "do_faccessat" in s and "#define do_faccessat ksu_do_faccessat_54" not in s:
+                      # Buscar llamadas con 4 argumentos (3 comas a nivel top)
+                      calls = re.findall(r"\bdo_faccessat\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)", s)
+                      if any(c.count(",") >= 3 for c in calls):
+                          shim = (
+                              "static inline long ksu_do_faccessat_54(int dfd, const char __user *fn, int mode, int flags)\n"
+                              "{\n"
+                              "    return do_faccessat(dfd, fn, mode);\n"
+                              "}\n"
+                              "#define do_faccessat ksu_do_faccessat_54\n"
+                          )
+                          s = inject_after_includes(s, shim)
+                          done["do_faccessat"] += 1
+
+                  # --- 5h) su_mount_ns.c: path_mount → shim ---
+                  if fn == "su_mount_ns.c":
+                      s2, n = re.subn(
                           r"path_mount\(NULL, &root_path, NULL, MS_PRIVATE \| MS_REC, NULL\)",
                           "ksu_make_root_private_54()",
                           s,
                       )
-                      done["path_mount"] += n
-                      if n and "ksu_make_root_private_54" not in s.split("ksu_make_root_private_54")[0]:
-                          s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM_MOUNT, 1)
-                  if f == "file_wrapper.c":
-                      s = re.sub(r"\bksu_security_inode_init_security_anon_54\b", "security_inode_init_security_anon", s)
-                      s, n = re.subn(
-                          r"\bsecurity_inode_init_security_anon\b",
-                          "ksu_security_inode_init_security_anon_54",
-                          s,
-                      )
-                      done["anon_sec"] += n
                       if n:
-                          s = inject_anon_shim(s)
-                          if "static inline int ksu_security_inode_init_security_anon_54(" not in s:
-                              print("::error::No se pudo inyectar SHIM_ANON en file_wrapper.c")
-                              sys.exit(1)
-                  if f == "pkg_observer.c":
+                          done["path_mount"] += n
+                          if "static int ksu_make_root_private_54" not in s:
+                              s2 = inject_after_includes(s2, SHIM_MOUNT)
+                      s = s2
+
+                  # --- 5i) file_wrapper.c: anon security shim ---
+                  if fn == "file_wrapper.c":
+                      if "ksu_security_inode_init_security_anon_54" not in s:
+                          s, n = re.subn(
+                              r"\bsecurity_inode_init_security_anon\s*\(",
+                              "ksu_security_inode_init_security_anon_54(",
+                              s,
+                          )
+                          if n:
+                              done["anon_sec"] += n
+                              s = prepend_after_header_comment(s, SHIM_ANON)
+
+                  # --- 5j) pkg_observer.c: fsnotify handle_inode_event → handle_event ---
+                  if fn == "pkg_observer.c":
                       if re.search(r"\.handle_inode_event\s*=\s*ksu_handle_inode_event\s*,", s):
                           if "ksu_handle_event_54" not in s:
                               s = re.sub(
@@ -283,25 +442,34 @@ jobs:
                               count=1,
                           )
                           done["fsnotify"] += 1
-                  if f == "dynamic_manager.c":
-                      if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s and "#include <linux/sched.h>" not in s:
-                          if os.path.exists(os.path.join(dp, "../../include/linux/sched/task.h")):
-                              include_line = "#include <linux/sched/task.h>\n"
-                          else:
-                              include_line = "#include <linux/sched.h>\n"
-                          matches = list(re.finditer(r"^#include[^\n]*\n", s, flags=re.M))
-                          if matches:
-                              pos = matches[-1].end()
-                              s = s[:pos] + include_line + s[pos:]
-                          else:
-                              s = include_line + s
-                          done["put_task_struct_header"] += 1
-                  if s != o:
+
+                  if s != orig:
                       open(p, "w").write(s)
 
-          print(done)
-          if not all(done.values()):
-              print("::warning::revisa: algún parche no coincidió")
+          print("📊 Resultados:")
+          for k, v in done.items():
+              print(f"   {k:22s} = {v}")
+
+          # --- Sanity checks con avisos suaves (no bloquean) ---
+          if done["compat_included"] == 0:
+              print("::warning::ningún archivo recibió compat header")
+          if done["put_task_struct_hdr"] == 0:
+              # ¿put_task_struct existe en algún sitio?
+              found = False
+              for dp, _, files in os.walk(root):
+                  for f2 in files:
+                      if f2.endswith((".c", ".h")):
+                          try:
+                              if "put_task_struct" in open(os.path.join(dp, f2), errors="replace").read():
+                                  found = True
+                                  break
+                          except Exception:
+                              pass
+                  if found:
+                      break
+              if found:
+                  print("::warning::put_task_struct detectado pero no se pudo inyectar <linux/sched/task.h> (¿ya existía?)")
+          print("✅ FinaSU 5.4 compatibility pass completado")
           PY
 
       - name: 🪝 Patch Kernel of SUSFS
@@ -362,6 +530,8 @@ jobs:
           grep -rnE "ksu_handle_|ksu_is_|ksu_execveat|CONFIG_KSU" "$K/fs/exec.c" "$K/fs/open.c" "$K/fs/stat.c" "$K/security/" 2>/dev/null | head -n 40 || echo "Sin hooks visibles en fs/ o security/"
           grep -E "CONFIG_KSU|NOMOUNT|FGETPRIORITY" "$K/arch/arm64/configs/$DEFCONFIG_NAME" 2>/dev/null || true
           find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
+          echo "--- Compat header generado ---"
+          ls -l "$K/include/linux/ksu_compat_54.h" 2>/dev/null || echo "NO generado"
 
       - name: 🚀 Build Process
         id: build
@@ -479,6 +649,8 @@ jobs:
             echo "--- Hashes ---"
             [ -f "$K/out/arch/arm64/boot/Image" ] && echo "Image sha256: ${IMG_SHA256:-n/d}"
             [ -n "${PACK_NAME:-}" ] && [ -f "$GITHUB_WORKSPACE/$PACK_NAME" ] && echo "ZIP sha256: $(sha256sum "$GITHUB_WORKSPACE/$PACK_NAME" | awk '{print $1}')"
+            echo "--- Compat header presente ---"
+            [ -f "$K/include/linux/ksu_compat_54.h" ] && echo "OK" || echo "NO"
           } > "$R" 2>&1
           {
             echo "### $RES · Xiaomi 11U (FinaSU)"
