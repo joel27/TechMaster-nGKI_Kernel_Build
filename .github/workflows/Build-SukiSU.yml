@@ -255,6 +255,21 @@ jobs:
 
           printf "%-21s | %-32s | %s\n" "$(date -u '+%F %T')" "KSU_FIX_OK" "drivers/kernelsu ok" >> "$STEPS_LOG"
 
+      - name: 🔗 Símbolos que el kernel espera de SukiSU-Nova
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          F=$(find -L drivers/kernelsu -name selinux_hide.c -print -quit)
+          [ -n "$F" ] || { echo "::error::selinux_hide.c no encontrado"; exit 1; }
+          sed -i 's/^static bool ksu_selinux_hide_enabled __read_mostly/bool ksu_selinux_hide_enabled __read_mostly/' "$F"
+          grep -q '^bool ksu_selinux_hide_enabled __read_mostly' "$F" || { echo "::error::ksu_selinux_hide_enabled sigue static"; exit 1; }
+          if ! grep -q '^struct selinux_state fake_state;' "$F"; then
+            printf '%s\n' '' '#include <linux/mutex.h>' '#include <security.h>' \
+              'struct selinux_state fake_state;' \
+              'struct mutex *ksu_selinux_status_lock = NULL;' >> "$F"
+          fi
+          tail -n 4 "$F"
+
       - name: Diagnose fs/stat.c return-type build break (read-only)
         working-directory: device_kernel
         run: |
