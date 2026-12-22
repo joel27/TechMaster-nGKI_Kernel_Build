@@ -1,238 +1,376 @@
-name: Xiaomi 11U — FinaSU
+name: "Build 5.4 Non-GKI Kernel (FinaSU + SUSFS built-in) — HOS4-A17"
 
 on:
-  workflow_call:
   workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: "Rama, tag o commit del kernel 5.4"
+        required: true
+        default: "HOS4-A17"
+        type: string
+      defconfig:
+        required: true
+        default: "vendor/star_defconfig"
+        type: string
+      merge_qgki:
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+      finasu_ref:
+        required: true
+        default: "master"
+        type: string
+      susfs_ksu_ref:
+        description: "Tag/rama de susfs4ksu para el patch KSU-side (vacío = auto)"
+        required: false
+        default: ""
+        type: string
+      nomount_enable:
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      nomount_ref:
+        required: false
+        default: ""
+        type: string
+      strict_build:
+        description: "Si true, sin -Wno-error"
+        required: false
+        default: "true"
+        type: choice
+        options: ["true", "false"]
+      publish_release:
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  DEVICE_NAME : "xiaomi_11U"
-  DEVICE_CODENAME : "star"
-
-  CUSTOM_CMDS : "CLANG_TRIPLE=aarch64-linux-gnu-"
-  EXTRA_CMDS : 'LD=ld.lld LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
-
-  KERNEL_SOURCE : "https://github.com/joel27/android_kernel_xiaomi_sm8350-miui.git"
-  KERNEL_BRANCH : "Hyper-F17"
-
-  CLANG_SOURCE: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz"
-  CLANG_BRANCH : ""
-
-  GCC_GNU : false
-  GCC_64_SOURCE : "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9.git"
-  GCC_64_BRANCH : "android12L-release"
-  GCC_32_SOURCE : "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9.git"
-  GCC_32_BRANCH : "android12L-release"
-
-  DEFCONFIG_SOURCE: ""
-  DEFCONFIG_NAME : "vendor/star1_defconfig"
-  DEFCONFIG_ORIGIN_IMAGE: ""
-  DEFCONFIG_FROM_BOOT: false
-
-  KERNELSU_SOURCE : "https://github.com/LyraVoid/FinaSU.git"
-  KERNELSU_BRANCH : "master"
-
-  KERNELSU_AUTO_GET : "true"
-  KERNELSU_AUTO_FORK : "finasu"
-
-  SUSFS_ENABLE : true
-  SUSFS_FIXED : true
-
-  NOMOUNT_ENABLE: "true"
-  FGETPRIORITY_ENABLE: "true"
-  VPNHIDE_ENABLE: "false"
-
-  AK3_SOURCE : "https://github.com/osm0sis/AnyKernel3.git"
-  AK3_BRANCH : "master"
-
-  BOOT_SOURCE : ""
-  NEED_DTBO : false
-  NEED_SAFE_DTBO : false
-  ROM_TEXT : "Kernel-FinaSU"
-
-  PYTHON_VERSION: "3"
-  PACK_METHOD: "AnyKernel3"
-  PACK_KMODULES: "false"
-
-  KERNELSU_METHOD: "shell"
-  KERNELSU_SUS_PATCH: "false"
-
-  PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
-  PATCHES_BRANCH: "mi_kernel"
-
-  SUSFS_FOLDER_FIXED: "mi11_evox_a16"
-  SUSFS_PATCH_FIXED: "susfs_fixed"
-
-  REKERNEL_ENABLE: "false"
-  DROIDSPACES_ENABLE: "false"
-  HOOK_METHOD: "syscall"
-  KERNEL_PATCH: "false"
-
-  KPM_ENABLE: "false"
-  KPM_INLINE: "false"
-  KPM_KPATCH_NEXT: "false"
-  KPM_PATCH_SOURCE: "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/refs/heads/main/kpm/patch_linux"
-
-  BASEBAND_GUARD_ENABLE: "false"
-  BASEBAND_GUARD_BOOT: "false"
-
-  GENERATE_DTB: "false"
-  GENERATE_CHIP: "qcom"
-
-  BUILD_DEBUGGER: "false"
-  SKIP_PATCH: "false"
-
-  BUILD_OTHER_CONFIG: "true"
+  DEVICE_CODENAME: star
+  KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
+  FINASU_REPO: https://github.com/LyraVoid/FinaSU.git
+  SUSFS_REPO: https://gitlab.com/simonpunk/susfs4ksu.git
+  PATCHES_REPO: https://github.com/joel27/NonGKI_Kernel_Patches.git
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
+  NOMOUNT_SETUP_URL: https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
   MERGE_CONFIG_FILES: "vendor/star_QGKI.config,vendor/xiaomi_QGKI.config"
+  KERNEL_DIR: ${{ github.workspace }}/kernel
+  CLANG_DIR: ${{ github.workspace }}/toolchains/clang
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  LOG_DIR: ${{ github.workspace }}/logs
 
-  FREE_MORE_SPACE: "false"
+concurrency:
+  group: finasu-54-hos4-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build-kernel:
-    name: Xiaomi11U (FinaSU)
+  build:
     runs-on: ubuntu-24.04
-    env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_HARDLINK: "true"
-
+    timeout-minutes: 180
+    permissions:
+      contents: write
     steps:
-      - name: ⏱️ Marcar hora de inicio
-        shell: bash
+      - name: Preparar directorios y reloj
         run: |
+          mkdir -p "$LOG_DIR" "$CLANG_DIR" "$CCACHE_DIR"
           echo "T0=$(date +%s)" >> "$GITHUB_ENV"
           echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
 
-      - name: ⏰ Checkout repository
+      - name: Checkout kernel 5.4
         id: checkout
         uses: actions/checkout@v6
+        with:
+          repository: ${{ env.KERNEL_REPO }}
+          ref: ${{ inputs.kernel_ref }}
+          path: kernel
+          fetch-depth: 1
 
-      - name: ⌛️ Compilation environment preparation
-        id: env
-        uses: ./.github/workflows/build-env
+      - name: Info del kernel + detectar SUSFS built-in
+        id: kernel_info
+        working-directory: kernel
+        run: |
+          echo "=== Kernel info ==="
+          echo "Commit: $(git log -1 --format='%h %s' 2>/dev/null || echo n/d)"
+          head -n 5 Makefile
 
-      - name: ⚙️ Get necessary tools
-        id: ready
-        uses: ./.github/workflows/build-ready
+          echo ""
+          echo "=== Búsqueda SUSFS built-in ==="
+          BUILTIN=0
+          SUSFS_H=""
+          SUSFS_C=""
+          SUSFS_VER="unknown"
 
-      - name: 🔧 Escribir header de compatibilidad FinaSU 5.4
-        id: compat_hdr
-        shell: bash
+          for h in include/linux/susfs.h fs/susfs.h drivers/susfs/susfs.h drivers/misc/susfs.h; do
+            if [ -f "$h" ]; then
+              echo "  susfs.h → $h"
+              SUSFS_H="$h"
+              BUILTIN=1
+              break
+            fi
+          done
+
+          for c in fs/susfs.c drivers/susfs/susfs.c drivers/misc/susfs.c; do
+            if [ -f "$c" ]; then
+              echo "  susfs.c → $c"
+              SUSFS_C="$c"
+              BUILTIN=1
+              break
+            fi
+          done
+
+          HOOK_CNT=$(grep -cE "susfs_handle_|susfs_set_|susfs_is_" fs/exec.c fs/namei.c fs/open.c fs/stat.c 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+          echo "  hooks susfs_* en fs/: $HOOK_CNT"
+          [ "$HOOK_CNT" -gt 0 ] && BUILTIN=1
+
+          if [ -n "$SUSFS_H" ] && [ -f "$SUSFS_H" ]; then
+            SUSFS_VER=$(grep -oE "SUSFS_VERSION[\" =]+[0-9.]+" "$SUSFS_H" 2>/dev/null | head -1 || \
+                        grep -oE "#define SUSFS_VERSION.*" "$SUSFS_H" 2>/dev/null | head -1 || echo "unknown")
+            echo "  versión SUSFS: $SUSFS_VER"
+          fi
+
+          echo ""
+          echo "=== Resultado detección ==="
+          echo "  SUSFS_BUILTIN=$BUILTIN"
+          echo "  SUSFS_H=$SUSFS_H"
+          echo "  SUSFS_C=$SUSFS_C"
+
+          {
+            echo "SUSFS_BUILTIN=$BUILTIN"
+            echo "SUSFS_H=$SUSFS_H"
+            echo "SUSFS_C=$SUSFS_C"
+            echo "SUSFS_VER=$SUSFS_VER"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "### Detección SUSFS"
+            echo "- Built-in: \`$BUILTIN\`"
+            echo "- Header: \`$SUSFS_H\`"
+            echo "- Source: \`$SUSFS_C\`"
+            echo "- Versión: \`$SUSFS_VER\`"
+            echo "- Hooks en fs/: $HOOK_CNT"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fix orden cpufreq (evita bootloop en star)
+        working-directory: kernel
+        run: |
+          python3 - <<'PYEOF'
+          import os, sys
+          p = "drivers/cpufreq/qcom-cpufreq-hw.c"
+          if not os.path.exists(p):
+              sys.exit(0)
+          s = open(p).read()
+          anchor = "for_each_possible_cpu(cpu)\n\t\tspin_lock_init(&qcom_cpufreq_counter[cpu].lock);\n"
+          i, j = s.find(anchor), s.find("\tof_platform_populate(pdev->dev.of_node")
+          if i == -1 or j == -1:
+              sys.exit(0)
+          block = anchor + """
+          \trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);
+          \tif (rc) return rc;
+          \trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);
+          \tif (rc) return rc;
+          """
+          if s[i:j].count("cpufreq_register_driver") == 1:
+              open(p, "w").write(s[:i] + block + s[j:])
+          PYEOF
+
+      - name: Caché de Clang 16.0.6
+        id: clang_cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CLANG_DIR }}
+          key: clang-16.0.6-zycromerz-u24
+
+      - name: Instalar dependencias y descargar Clang
+        if: steps.clang_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          K="$GITHUB_WORKSPACE/device_kernel"
-          HDR="$K/include/linux/ksu_compat_54.h"
-          mkdir -p "$(dirname "$HDR")"
-          cat > "$HDR" <<'COMPAT_EOF'
-          /* SPDX-License-Identifier: GPL-2.0 */
-          /* Auto-generated FinaSU 5.4 compat shims */
-          #ifndef __KSU_COMPAT_54_H
-          #define __KSU_COMPAT_54_H
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            bc bison flex libssl-dev libelf-dev libncurses-dev python3 perl \
+            git curl ccache zip unzip zstd p7zip-full device-tree-compiler
+          curl -fL --retry 3 -o /tmp/clang.tar.gz "$CLANG_URL"
+          tar -xf /tmp/clang.tar.gz -C "$CLANG_DIR"
+          found=$(find "$CLANG_DIR" -maxdepth 3 -path '*/bin/clang' -print -quit)
+          test -n "$found"
+          CLANG_ROOT=$(dirname "$(dirname "$found")")
+          if [ "$CLANG_ROOT" != "$CLANG_DIR" ]; then
+            shopt -s dotglob && mv "$CLANG_ROOT"/* "$CLANG_DIR"/ && rmdir "$CLANG_ROOT"
+          fi
 
-          #include <linux/version.h>
+      - name: Restaurar caché ccache
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-finasu-54-hos4-${{ inputs.kernel_ref }}-${{ inputs.defconfig }}
+          restore-keys: |
+            ccache-finasu-54-hos4-${{ inputs.kernel_ref }}-
+            ccache-finasu-54-hos4-
 
-          #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
-
-          /* mmap_lock 5.8+ */
-          #ifndef mmap_read_lock
-          #define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)
-          #endif
-          #ifndef mmap_write_lock
-          #define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)
-          #endif
-          #ifndef mmap_read_unlock
-          #define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)
-          #endif
-          #ifndef mmap_write_unlock
-          #define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)
-          #endif
-
-          /* task_work notify flags */
-          #ifndef TWA_RESUME
-          #define TWA_RESUME true
-          #endif
-          #ifndef TWA_SIGNAL
-          #define TWA_SIGNAL false
-          #endif
-          #ifndef TWA_NONE
-          #define TWA_NONE false
-          #endif
-
-          /* __is_constexpr 5.10+ */
-          #ifndef __is_constexpr
-          #define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
-          #endif
-
-          /* tasklet_setup / from_tasklet 5.9+ */
-          #ifndef tasklet_setup
-          #define tasklet_setup(t, cb) tasklet_init(t, (void (*)(unsigned long))(cb), (unsigned long)(t))
-          #endif
-          #ifndef from_tasklet
-          #define from_tasklet(var, cb, field) container_of(cb, typeof(*var), field)
-          #endif
-
-          /* nofault helpers 5.8+ */
-          #ifndef strncpy_from_user_nofault
-          #define strncpy_from_user_nofault strncpy_from_unsafe_user
-          #endif
-          #ifndef copy_from_kernel_nofault
-          #define copy_from_kernel_nofault probe_kernel_read
-          #endif
-          #ifndef copy_to_kernel_nofault
-          #define copy_to_kernel_nofault probe_kernel_write
-          #endif
-
-          /* seccomp */
-          #ifndef SECCOMP_ARCH_NATIVE_NR
-          #define SECCOMP_ARCH_NATIVE_NR NR_syscalls
-          #endif
-
-          /* Opaque SELinux policy for 5.4 (real def is 5.10+) */
-          #ifndef __KSU_SELINUX_POLICY_OPAQUE_54
-          #define __KSU_SELINUX_POLICY_OPAQUE_54
-          #ifndef STRUCT_SELINUX_POLICY_DEFINED
-          #define STRUCT_SELINUX_POLICY_DEFINED
-          struct selinux_policy {
-              void *__ksu_dummy_54;
-          };
-          #endif
-          #endif
-
-          #endif /* LINUX_VERSION_CODE < 5.11 */
-
-          #endif /* __KSU_COMPAT_54_H */
-          COMPAT_EOF
-          [[ -s "$HDR" ]] || { echo "::error::compat header vacio"; exit 1; }
-          echo "✅ Compat header: $HDR ($(wc -l < "$HDR") líneas)"
-
-      - name: 🛠️ Compatibilidad FinaSU con 5.4
-        id: finasu_54
-        shell: bash
+      - name: Integrar FinaSU
+        id: finasu
+        working-directory: kernel
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE/device_kernel"
+          rm -rf FinaSU_src KernelSU drivers/kernelsu
+          git clone --depth=1 -b "${{ inputs.finasu_ref }}" "$FINASU_REPO" FinaSU_src || {
+            git clone --depth=1 "$FINASU_REPO" FinaSU_src
+            git -C FinaSU_src fetch --depth=1 origin "${{ inputs.finasu_ref }}"
+            git -C FinaSU_src checkout --detach FETCH_HEAD
+          }
+          echo "FinaSU commit: $(git -C FinaSU_src log -1 --oneline)"
+
+          if [ -d FinaSU_src/kernel ]; then
+            ln -sfn ../FinaSU_src/kernel drivers/kernelsu
+            echo "SRC_KSU=FinaSU_src/kernel" >> "$GITHUB_ENV"
+          elif [ -f FinaSU_src/Kbuild ] || [ -f FinaSU_src/Makefile ]; then
+            ln -sfn ../FinaSU_src drivers/kernelsu
+            echo "SRC_KSU=FinaSU_src" >> "$GITHUB_ENV"
+          else
+            echo "::error::Estructura de FinaSU no reconocida"
+            ls -la FinaSU_src
+            exit 1
+          fi
+
+          if [ ! -f drivers/kernelsu/Makefile ] && [ ! -f drivers/kernelsu/Kbuild ]; then
+            echo "::error::Symlink drivers/kernelsu roto"
+            ls -la drivers/kernelsu/
+            exit 1
+          fi
+          echo "✅ drivers/kernelsu enlazado"
+
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          if ! grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig; then
+            LAST_ENDMENU=$(grep -n '^endmenu' drivers/Kconfig | tail -1 | cut -d: -f1)
+            if [ -n "$LAST_ENDMENU" ]; then
+              sed -i "${LAST_ENDMENU}i source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
+            else
+              echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
+            fi
+          fi
+
+      - name: Aplicar hooks manuales de KSU
+        id: hooks
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          echo "=== Clonando NonGKI_Kernel_Patches ==="
+          rm -rf /tmp/nongki
+          git clone --depth=1 -b mi_kernel "$PATCHES_REPO" /tmp/nongki 2>/dev/null || \
+            git clone --depth=1 "$PATCHES_REPO" /tmp/nongki 2>/dev/null || true
+          [ -d /tmp/nongki ] || { echo "::warning::No se pudo clonar NonGKI patches"; exit 0; }
+
+          HOOK_PATCHES=$(grep -rlE "ksu_handle_execveat|ksu_handle_faccessat|ksu_handle_stat|ksu_handle_newfstat|ksu_handle_vfs_read" /tmp/nongki 2>/dev/null | grep '\.patch$' || true)
+          echo "=== Patches de hooks encontrados ==="
+          echo "$HOOK_PATCHES"
+
+          APPLIED=0
+          for p in $HOOK_PATCHES; do
+            if git apply --whitespace=nowarn --check "$p" 2>/dev/null; then
+              git apply --whitespace=nowarn "$p"
+              APPLIED=$((APPLIED + 1))
+              echo "  ✅ $p"
+            else
+              echo "  ⏭  $p"
+            fi
+          done
+          echo "Total hooks aplicados: $APPLIED"
+
+          CNT=$(grep -cE "ksu_handle_" fs/exec.c 2>/dev/null || echo 0)
+          echo "ksu_handle_* en fs/exec.c: $CNT"
+          if [ "$CNT" -eq 0 ] && [ "$APPLIED" -eq 0 ]; then
+            echo "::warning::Sin hooks en fs/exec.c. KSU será módulo muerto."
+          fi
+
+      - name: Integrar SUSFS (KSU-side + header link)
+        id: susfs
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          if [ "$SUSFS_BUILTIN" = "1" ]; then
+            echo "✅ SUSFS kernel-side ya en el kernel ($SUSFS_H / $SUSFS_C)"
+
+            KSU_SUSFS_FILES=$(grep -rl "susfs_enabled" drivers/kernelsu 2>/dev/null | head -3 | wc -l)
+            echo "FinaSU files con susfs_enabled: $KSU_SUSFS_FILES"
+
+            if [ "$KSU_SUSFS_FILES" -gt 0 ]; then
+              echo "  FinaSU ya tiene integración SUSFS"
+            else
+              echo "=== Buscando patch KSU-side de SUSFS ==="
+              PATCH_FOUND=""
+              if [ -d /tmp/nongki ]; then
+                PATCH_FOUND=$(find /tmp/nongki -name "*10_enable_susfs*.patch" 2>/dev/null | head -1)
+                [ -z "$PATCH_FOUND" ] && PATCH_FOUND=$(find /tmp/nongki -name "*susfs*ksu*.patch" 2>/dev/null | head -1)
+              fi
+              if [ -z "$PATCH_FOUND" ]; then
+                rm -rf /tmp/susfs
+                if [ -n "${{ inputs.susfs_ksu_ref }}" ]; then
+                  git clone --depth=1 -b "${{ inputs.susfs_ksu_ref }}" "$SUSFS_REPO" /tmp/susfs 2>/dev/null || \
+                    git clone --depth=1 "$SUSFS_REPO" /tmp/susfs 2>/dev/null || true
+                else
+                  git clone --depth=1 "$SUSFS_REPO" /tmp/susfs 2>/dev/null || true
+                fi
+                if [ -d /tmp/susfs ]; then
+                  PATCH_FOUND=$(find /tmp/susfs -name "*10_enable_susfs_for_ksu*.patch" 2>/dev/null | head -1)
+                  [ -z "$PATCH_FOUND" ] && PATCH_FOUND=$(find /tmp/susfs -name "*enable_susfs_for_ksu*.patch" 2>/dev/null | head -1)
+                fi
+              fi
+
+              if [ -n "$PATCH_FOUND" ] && [ -f "$PATCH_FOUND" ]; then
+                echo "  Patch: $PATCH_FOUND"
+                cd drivers/kernelsu
+                if git apply --whitespace=nowarn --check "$PATCH_FOUND" 2>/dev/null; then
+                  git apply --whitespace=nowarn "$PATCH_FOUND"
+                  echo "  ✅ KSU-side aplicado"
+                elif git apply --whitespace=nowarn --check -C1 "$PATCH_FOUND" 2>/dev/null; then
+                  git apply --whitespace=nowarn -C1 "$PATCH_FOUND"
+                  echo "  ✅ KSU-side aplicado (fuzz=1)"
+                else
+                  echo "  ⚠  patch KSU-side no aplica"
+                fi
+                cd ../..
+              else
+                echo "::warning::No se encontró patch KSU-side de SUSFS"
+              fi
+            fi
+
+            echo "=== Enlazando susfs.h ==="
+            if [ -n "$SUSFS_H" ] && [ -f "$SUSFS_H" ]; then
+              for d in drivers/kernelsu/kernel drivers/kernelsu; do
+                [ -d "$d" ] || continue
+                if [ ! -f "$d/susfs.h" ] && [ ! -L "$d/susfs.h" ]; then
+                  ln -sfn "$(realpath "$SUSFS_H")" "$d/susfs.h"
+                  echo "  ✅ symlink $d/susfs.h → $SUSFS_H"
+                fi
+              done
+            fi
+          else
+            echo "⚠  SUSFS NO detectado en el kernel"
+          fi
+
+      - name: Compatibilidad FinaSU 5.4 (auto-recorte + SUSFS-aware)
+        id: compat
+        working-directory: kernel
+        run: |
+          set -euo pipefail
           python3 - <<'PY'
           import os, re, sys
 
           KERNEL_ROOT = os.getcwd()
-          root = next(
-              (os.path.realpath(d) for d in ("drivers/kernelsu", "FinaSU/kernel", "KernelSU/kernel") if os.path.isdir(d)),
-              None,
-          )
+          root = None
+          for cand in ("drivers/kernelsu", "FinaSU_src/kernel", "FinaSU_src"):
+              if os.path.isdir(cand):
+                  root = os.path.realpath(cand)
+                  break
           if not root:
-              print("::error::no encuentro el codigo de FinaSU")
+              print("::error::no encuentro FinaSU root")
               sys.exit(1)
-
           print(f"FinaSU root: {root}")
 
-          compat_hdr = os.path.join(KERNEL_ROOT, "include/linux/ksu_compat_54.h")
-          if not os.path.exists(compat_hdr):
-              print(f"::error::compat header no encontrado: {compat_hdr}")
-              sys.exit(1)
+          susfs_builtin = os.environ.get("SUSFS_BUILTIN") == "1"
+          print(f"SUSFS built-in: {susfs_builtin}")
 
-          # ============================================================
-          # Pre-scan del kernel para saber qué símbolos ya tiene
-          # ============================================================
           kernel_src = []
           for base in ("include", "arch/arm64/include"):
               bd = os.path.join(KERNEL_ROOT, base)
@@ -242,29 +380,97 @@ jobs:
                   for fn in files:
                       if fn.endswith(".h"):
                           p = os.path.join(dp, fn)
-                          if p != compat_hdr:
-                              try:
-                                  kernel_src.append(open(p, errors="replace").read())
-                              except Exception:
-                                  pass
-          kernel_src = "\n".join(kernel_src)
+                          try:
+                              kernel_src.append(open(p, errors="replace").read())
+                          except Exception:
+                              pass
+          kernel_src_text = "\n".join(kernel_src)
 
           def kernel_has(name):
               n = re.escape(name)
               pat = r"\b%s\s*\(|^[ \t]*#[ \t]*define[ \t]+%s\b|^[ \t]*%s\b[ \t]*(?:[,=]|$)" % (n, n, n)
-              return re.search(pat, kernel_src, flags=re.M) is not None
+              return re.search(pat, kernel_src_text, flags=re.M) is not None
 
-          # ============================================================
-          # Auto-recorte del header compat: quitar shims ya presentes
-          # ============================================================
+          COMPAT_HEADER = "\n".join([
+              "/* SPDX-License-Identifier: GPL-2.0 */",
+              "/* Auto-generated FinaSU 5.4 compat shims */",
+              "#ifndef __KSU_COMPAT_54_H",
+              "#define __KSU_COMPAT_54_H",
+              "",
+              "#include <linux/version.h>",
+              "",
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)",
+              "",
+              "#ifndef mmap_read_lock",
+              "#define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)",
+              "#endif",
+              "#ifndef mmap_write_lock",
+              "#define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)",
+              "#endif",
+              "#ifndef mmap_read_unlock",
+              "#define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)",
+              "#endif",
+              "#ifndef mmap_write_unlock",
+              "#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)",
+              "#endif",
+              "",
+              "#ifndef TWA_RESUME",
+              "#define TWA_RESUME true",
+              "#endif",
+              "#ifndef TWA_SIGNAL",
+              "#define TWA_SIGNAL false",
+              "#endif",
+              "#ifndef TWA_NONE",
+              "#define TWA_NONE false",
+              "#endif",
+              "",
+              "#ifndef __is_constexpr",
+              "#define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))",
+              "#endif",
+              "",
+              "#ifndef tasklet_setup",
+              "#define tasklet_setup(t, cb) tasklet_init(t, (void (*)(unsigned long))(cb), (unsigned long)(t))",
+              "#endif",
+              "#ifndef from_tasklet",
+              "#define from_tasklet(var, cb, field) container_of(cb, typeof(*var), field)",
+              "#endif",
+              "",
+              "#ifndef strncpy_from_user_nofault",
+              "#define strncpy_from_user_nofault strncpy_from_unsafe_user",
+              "#endif",
+              "#ifndef copy_from_kernel_nofault",
+              "#define copy_from_kernel_nofault probe_kernel_read",
+              "#endif",
+              "#ifndef copy_to_kernel_nofault",
+              "#define copy_to_kernel_nofault probe_kernel_write",
+              "#endif",
+              "",
+              "#ifndef SECCOMP_ARCH_NATIVE_NR",
+              "#define SECCOMP_ARCH_NATIVE_NR NR_syscalls",
+              "#endif",
+              "",
+              "#ifndef STRUCT_SELINUX_POLICY_DEFINED",
+              "#define STRUCT_SELINUX_POLICY_DEFINED",
+              "struct selinux_policy { void *__ksu_dummy_54; };",
+              "#endif",
+              "",
+              "#endif /* < 5.11 */",
+              "",
+              "#endif /* __KSU_COMPAT_54_H */",
+              "",
+          ])
+          compat_hdr = os.path.join(KERNEL_ROOT, "include/linux/ksu_compat_54.h")
+          os.makedirs(os.path.dirname(compat_hdr), exist_ok=True)
+          with open(compat_hdr, "w") as fh:
+              fh.write(COMPAT_HEADER)
+
           def prune_header():
               with open(compat_hdr) as fh:
-                  hdr = fh.read()
-              lines = hdr.split("\n")
+                  lines = fh.read().split("\n")
               out = []
               i = 0
               while i < len(lines):
-                  m = re.match(r"^#ifndef (?!__KSU)(\w+)\s*$", lines[i])
+                  m = re.match(r"^#ifndef (?!__KSU|STRUCT_SELINUX)(\w+)\s*$", lines[i])
                   if m:
                       sym = m.group(1)
                       if kernel_has(sym):
@@ -279,19 +485,15 @@ jobs:
                                       j += 1
                                       break
                               j += 1
-                          print(f"   kernel ya tiene {sym}: shim omitido")
+                          print(f"   kernel ya tiene {sym}: omitido")
                           i = j
                           continue
                   out.append(lines[i])
                   i += 1
               with open(compat_hdr, "w") as fh:
                   fh.write("\n".join(out))
-
           prune_header()
 
-          # ============================================================
-          # Helpers de inyección
-          # ============================================================
           def inject_after_includes(text, block):
               first = block.strip().splitlines()[0].strip()
               if first and first in text:
@@ -333,9 +535,6 @@ jobs:
               lines.insert(insert_pos, block.rstrip("\n"))
               return "\n".join(lines)
 
-          # ============================================================
-          # Shims específicos
-          # ============================================================
           SHIM_MOUNT = (
               '/* ksu_mount_shim_54 */\n'
               '#include <linux/uaccess.h>\n'
@@ -349,7 +548,6 @@ jobs:
               '    return ret;\n'
               '}\n'
           )
-
           SHIM_ANON = (
               'static inline int ksu_security_inode_init_security_anon_54(struct inode *inode,\n'
               '                                const struct qstr *name,\n'
@@ -358,7 +556,6 @@ jobs:
               '    return 0;\n'
               '}\n'
           )
-
           SHIM_FSNOTIFY = (
               'static int ksu_handle_event_54(struct fsnotify_group *group,\n'
               '                               struct inode *inode,\n'
@@ -385,28 +582,7 @@ jobs:
               '}\n'
           )
 
-          RENAME = {
-              "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
-              "copy_from_kernel_nofault": "probe_kernel_read",
-              "copy_to_kernel_nofault": "probe_kernel_write",
-              "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
-          }
-
-          # ============================================================
-          # Stub generator (para sepolicy.c, rules.c)
-          # ============================================================
-          def stub_function_body(sig):
-              before = sig.split("(")[0].strip()
-              if "*" in before:
-                  return " { return NULL; }"
-              tokens = before.split()
-              while tokens and tokens[-1].startswith("__"):
-                  tokens.pop()
-              if len(tokens) >= 2 and tokens[-2] == "void":
-                  return " { }"
-              return " { return 0; }"
-
-          def stub_all_functions_in_file(fpath):
+          def stub_all_functions(fpath):
               content = open(fpath, errors="replace").read()
               if "KSU_54_STUB_MARKER" in content:
                   return 0
@@ -417,9 +593,7 @@ jobs:
                   m = re.search(
                       r'(?:^|\n)([ \t]*(?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
                       r'[a-zA-Z_][\w\s\*]*?\s+\w+\s*\([^;{]*?\)\s*)\{',
-                      content[i:],
-                      re.M
-                  )
+                      content[i:], re.M)
                   if not m:
                       out.append(content[i:])
                       break
@@ -427,76 +601,67 @@ jobs:
                   brace_pos = i + m.end() - 1
                   sig = content[sig_start:brace_pos].strip()
                   out.append(content[i:sig_start])
-                  stub_body = stub_function_body(sig)
-                  out.append(sig + stub_body)
+                  before = sig.split("(")[0].strip()
+                  if "*" in before:
+                      body = " { return NULL; }"
+                  else:
+                      toks = before.split()
+                      while toks and toks[-1].startswith("__"):
+                          toks.pop()
+                      if len(toks) >= 2 and toks[-2] == "void":
+                          body = " { }"
+                      else:
+                          body = " { return 0; }"
+                  out.append(sig + body)
                   depth = 1
                   j = brace_pos + 1
                   while j < len(content) and depth > 0:
                       c = content[j]
-                      if c == '{':
-                          depth += 1
-                      elif c == '}':
-                          depth -= 1
+                      if c == '{': depth += 1
+                      elif c == '}': depth -= 1
                       j += 1
                   count += 1
                   i = j
-              stubbed = "".join(out)
               if count == 0:
                   return 0
+              stubbed = "".join(out)
               stripped = content.replace("#include <linux/ksu_compat_54.h>\n", "", 1)
               wrapped = (
                   '#include <linux/version.h>\n'
                   '#include <linux/ksu_compat_54.h>\n'
-                  '/* KSU_54_STUB_MARKER - auto-stub for kernel 5.4 */\n'
-                  '/* SELinux policy manipulation needs 5.10+ policydb layout */\n'
-                  '\n'
+                  '/* KSU_54_STUB_MARKER */\n'
                   '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n'
                   + stripped +
-                  '\n#else\n'
-                  + stubbed +
-                  '\n#endif\n'
+                  '\n#else\n' + stubbed + '\n#endif\n'
               )
               open(fpath, "w").write(wrapped)
               return count
 
-          # ============================================================
-          # Walk principal
-          # ============================================================
-          sec_h = os.path.join(KERNEL_ROOT, "include/linux/seccomp.h")
-          has_filter_count = os.path.exists(sec_h) and "filter_count" in open(sec_h, errors="replace").read()
-          has_mmap_lock_hdr = os.path.exists(os.path.join(KERNEL_ROOT, "include/linux/mmap_lock.h"))
-
           done = {
-              "compat_included": 0,
-              "put_task_struct_hdr": 0,
-              "mmap_lock_include": 0,
-              "pgtable": 0,
-              "minmax_removed": 0,
-              "path_mount": 0,
-              "anon_sec": 0,
-              "seccomp_nr": 0,
-              "seccomp_filter_count": 0,
-              "fsnotify": 0,
-              "do_faccessat": 0,
-              "user_nofault_from": 0,
-              "user_nofault_to": 0,
-              "selinux_stubbed": 0,
-              "rename_calls": 0,
+              "compat_included": 0, "put_task_struct_hdr": 0,
+              "mmap_lock_include": 0, "pgtable": 0, "minmax_removed": 0,
+              "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0, "fsnotify": 0,
+              "do_faccessat": 0, "user_nofault_from": 0, "user_nofault_to": 0,
+              "selinux_stubbed": 0, "rename_calls": 0,
           }
 
-          # --- Stub sepolicy.c y rules.c primero (para 5.4) ---
-          selinux_dir = os.path.join(root, "selinux")
-          if os.path.isdir(selinux_dir):
-              for fname in ("sepolicy.c", "rules.c"):
-                  fpath = os.path.join(selinux_dir, fname)
-                  if not os.path.exists(fpath):
-                      continue
-                  n = stub_all_functions_in_file(fpath)
-                  if n:
-                      done["selinux_stubbed"] += 1
-                      print(f"   stubbed {fname}: {n} funciones")
+          if not susfs_builtin:
+              sd = os.path.join(root, "selinux")
+              if os.path.isdir(sd):
+                  for fn in ("sepolicy.c", "rules.c"):
+                      fp = os.path.join(sd, fn)
+                      if os.path.exists(fp):
+                          n = stub_all_functions(fp)
+                          if n:
+                              done["selinux_stubbed"] += 1
+                              print(f"   stubbed {fn}: {n} funcs")
+          else:
+              print("   SUSFS built-in: NO stub sepolicy.c/rules.c")
 
-          # --- Walk principal ---
+          has_mmap_lock_hdr = os.path.exists(os.path.join(KERNEL_ROOT, "include/linux/mmap_lock.h"))
+          sec_h = os.path.join(KERNEL_ROOT, "include/linux/seccomp.h")
+          has_filter_count = os.path.exists(sec_h) and "filter_count" in open(sec_h, errors="replace").read()
+
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -516,51 +681,40 @@ jobs:
                       s = prepend_after_header_comment(s, "#include <linux/ksu_compat_54.h>")
                       done["compat_included"] += 1
 
+                  if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s:
+                      s = inject_after_includes(s, "#include <linux/sched/task.h>\n")
+                      done["put_task_struct_hdr"] += 1
+
                   if has_mmap_lock_hdr and "#include <linux/mmap_lock.h>" not in s:
                       if any(tok in s for tok in ("mmap_read_lock(", "mmap_write_lock(", "mmap_read_unlock(", "mmap_write_unlock(")):
                           s = inject_after_includes(s, "#include <linux/mmap_lock.h>\n")
                           done["mmap_lock_include"] += 1
 
-                  if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s:
-                      s = inject_after_includes(s, "#include <linux/sched/task.h>\n")
-                      done["put_task_struct_hdr"] += 1
-
                   s, n = re.subn(r"#include <linux/pgtable\.h>", "#include <asm/pgtable.h>", s)
                   done["pgtable"] += n
-
                   s, n = re.subn(r"#include <linux/minmax\.h>[^\n]*\n", "", s)
                   done["minmax_removed"] += n
 
                   if not has_filter_count:
                       s, n = re.subn(r"atomic_set\(\s*&[\w.>-]*seccomp\.filter_count\s*,[^;]*\);", "do { } while (0);", s)
-                      done["seccomp_filter_count"] += n
 
-                  # ------------------------------------------------------
-                  # user_nofault shims (5.8+): rename inline + inject
-                  # Cada dirección tiene su propio marker para permitir
-                  # inyección independiente.
-                  # ------------------------------------------------------
                   for way, dst, src, ptr in (
                       ("from", "void *dst", "const void __user *src", "src"),
-                      ("to",   "void __user *dst", "const void *src", "dst"),
+                      ("to", "void __user *dst", "const void *src", "dst"),
                   ):
                       name = f"copy_{way}_user_nofault"
-                      # Si kernel ya lo tiene (backport), no tocar
                       if kernel_has(name):
                           continue
                       new_name = f"ksu_{name}_54"
-                      # Solo procesar si el nombre viejo aparece en el archivo
                       if not re.search(r"\b%s\b" % name, s):
                           continue
-                      # Rename inline: old -> new
                       s = re.sub(r"\b%s\b" % name, new_name, s)
-                      # Inject shim si la firma no está ya
                       if f"static inline long {new_name}(" in s:
                           continue
                       marker = f"/* ksu_user_nofault_{way}_54 */"
                       shim = (
                           f"{marker}\n"
-                          f"#include <linux/uaccess.h>\n"
+                          "#include <linux/uaccess.h>\n"
                           f"static inline long {new_name}({dst}, {src}, size_t size)\n"
                           "{\n"
                           "    long ret = -EFAULT;\n"
@@ -577,18 +731,20 @@ jobs:
                       s = inject_after_includes(s, shim)
                       done[f"user_nofault_{way}"] += 1
 
-                  for old, new in RENAME.items():
+                  for old, new in (
+                      ("strncpy_from_user_nofault", "strncpy_from_unsafe_user"),
+                      ("copy_from_kernel_nofault", "probe_kernel_read"),
+                      ("copy_to_kernel_nofault", "probe_kernel_write"),
+                      ("SECCOMP_ARCH_NATIVE_NR", "NR_syscalls"),
+                  ):
                       if kernel_has(old):
                           continue
                       s, cnt = re.subn(r"\b%s\b" % old, new, s)
                       done["rename_calls"] += cnt
 
-                  if (
-                      fn == "seccomp_cache.c"
-                      and "NR_syscalls" in s
+                  if (fn == "seccomp_cache.c" and "NR_syscalls" in s
                       and "#include <asm/unistd.h>" not in s
-                      and "#include <linux/unistd.h>" not in s
-                  ):
+                      and "#include <linux/unistd.h>" not in s):
                       s = inject_after_includes(s, "#include <asm/unistd.h>\n")
                       done["seccomp_nr"] += 1
 
@@ -608,9 +764,7 @@ jobs:
                   if fn == "su_mount_ns.c":
                       s2, n = re.subn(
                           r"path_mount\(NULL, &root_path, NULL, MS_PRIVATE \| MS_REC, NULL\)",
-                          "ksu_make_root_private_54()",
-                          s,
-                      )
+                          "ksu_make_root_private_54()", s)
                       if n:
                           done["path_mount"] += n
                           if "static int ksu_make_root_private_54" not in s:
@@ -621,9 +775,7 @@ jobs:
                       if "ksu_security_inode_init_security_anon_54" not in s:
                           s, n = re.subn(
                               r"\bsecurity_inode_init_security_anon\s*\(",
-                              "ksu_security_inode_init_security_anon_54(",
-                              s,
-                          )
+                              "ksu_security_inode_init_security_anon_54(", s)
                           if n:
                               done["anon_sec"] += n
                               s = inject_after_includes(s, SHIM_ANON)
@@ -633,16 +785,10 @@ jobs:
                           if "ksu_handle_event_54" not in s:
                               s = re.sub(
                                   r"(static\s+const\s+struct\s+fsnotify_ops\s+ksu_ops\s*=\s*\{)",
-                                  SHIM_FSNOTIFY + "\n" + r"\1",
-                                  s,
-                                  count=1,
-                              )
+                                  SHIM_FSNOTIFY + "\n" + r"\1", s, count=1)
                           s = re.sub(
                               r"\.handle_inode_event\s*=\s*ksu_handle_inode_event\s*,",
-                              ".handle_event = ksu_handle_event_54,",
-                              s,
-                              count=1,
-                          )
+                              ".handle_event = ksu_handle_event_54,", s, count=1)
                           done["fsnotify"] += 1
 
                   if s != orig:
@@ -651,220 +797,198 @@ jobs:
           print("Resultados:")
           for k, v in done.items():
               print(f"   {k:24s} = {v}")
-          print("FinaSU 5.4 compatibility pass completado")
           PY
 
-      - name: 🪝 Patch Kernel of SUSFS
-        id: susfs
-        uses: ./.github/workflows/patch-susfs
-
-      - name: 🔗 Patch for no-kprobe
-        id: nokprobe
-        uses: ./.github/workflows/patch-no-kprobe
-
-      - name: 🪛 Extra Kernel Options
-        id: extra
-        run: |
-          cd "$GITHUB_WORKSPACE/device_kernel"
-          echo "KBUILD_BUILD_TIMESTAMP=Fri Nov 14 08:26:51 UTC 2025" >> $GITHUB_ENV
-
-      - name: 🧰 Patch Kernel of Re:Kernel
-        id: rekernel
-        uses: ./.github/workflows/patch-rekernel
-
-      - name: 💿 Patch Kernel of Droidspaces
-        id: droid
-        uses: ./.github/workflows/patch-droidspaces
-
-      - name: 🔒 Patch Kernel of Baseband Guard
-        id: baseband
-        uses: ./.github/workflows/patch-baseband-guard
-
-      - name: 🚫 Patch NoMount
+      - name: Integrar NoMount (opcional, reversible)
         id: nomount
-        uses: ./.github/workflows/patch-nomount
-
-      - name: ⛔ Patch Kernel of fgetpriority
-        id: fgetpriority
-        uses: ./.github/workflows/patch-fgetpriority
-
-      - name: 🛜 Patch Kernel of VPNHide
-        id: vpnhide
-        uses: ./.github/workflows/patch-vpnhide
-
-      - name: 🩹 Patch Stock Config (fix mensaje HyperOS)
-        id: stock
-        uses: ./.github/workflows/patch-stock-config
-
-      - name: 🔍 Auditar FinaSU/KernelSU y hooks antes de compilar
-        id: audit_ksu
-        shell: bash
+        if: inputs.nomount_enable == 'true'
+        continue-on-error: true
+        working-directory: kernel
         run: |
-          K="$GITHUB_WORKSPACE/device_kernel"
-          for d in "$K/drivers/kernelsu" "$K/KernelSU" "$K/FinaSU"; do
-            if [ -d "$d" ]; then
-              echo "Dir: $d"
-              if [ -d "$d/.git" ]; then
-                echo "  remote: $(git -C "$d" remote get-url origin 2>/dev/null) | commit: $(git -C "$d" log -1 --format='%h %s')"
-              fi
-            fi
-          done
-          grep -rnE "ksu_handle_|ksu_is_|ksu_execveat|CONFIG_KSU" "$K/fs/exec.c" "$K/fs/open.c" "$K/fs/stat.c" "$K/security/" 2>/dev/null | head -n 40 || echo "Sin hooks visibles en fs/ o security/"
-          grep -E "CONFIG_KSU|NOMOUNT|FGETPRIORITY" "$K/arch/arm64/configs/$DEFCONFIG_NAME" 2>/dev/null || true
-          find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
-          echo "--- Compat header ---"
-          ls -l "$K/include/linux/ksu_compat_54.h" 2>/dev/null || echo "NO generado"
-          echo "--- SELinux stubs ---"
-          grep -l "KSU_54_STUB_MARKER" "$K"/drivers/kernelsu/selinux/*.c 2>/dev/null || echo "no stubs"
-          echo "--- user_nofault shims ---"
-          grep -rn "ksu_copy_from_user_nofault_54\|ksu_copy_to_user_nofault_54" "$K/drivers/kernelsu" 2>/dev/null | head -n 20 || echo "no shims"
+          git diff --binary > "$RUNNER_TEMP/pre.patch"
+          curl -fsSL --retry 3 "$NOMOUNT_SETUP_URL" -o /tmp/nm.sh
+          if [ -n "${{ inputs.nomount_ref }}" ]; then
+            sh /tmp/nm.sh "${{ inputs.nomount_ref }}"
+          else
+            sh /tmp/nm.sh
+          fi
+          test -d NoMount/kernel/src
 
-      - name: 🚀 Build Process
-        id: build
-        uses: ./.github/workflows/build-process
+      - name: Revertir NoMount si falló
+        if: inputs.nomount_enable == 'true' && steps.nomount.outcome != 'success'
+        working-directory: kernel
+        run: |
+          git reset --hard HEAD
+          git apply --whitespace=nowarn "$RUNNER_TEMP/pre.patch" || true
 
-      - name: 📦 Package AnyKernel3 Flash Zip
-        id: pack
-        if: env.PACK_METHOD == 'AnyKernel3'
-        shell: bash
+      - name: Configurar defconfig con KSU + SUSFS
+        id: config
+        working-directory: kernel
         run: |
           set -euo pipefail
-          TIME=$(date +"%Y%m%d%H%M%S")
-          KERNEL_DIR="${GITHUB_WORKSPACE}/device_kernel"
-          TMP_DIR="${KERNEL_DIR}/tmp"
-          IMG_PATH="${KERNEL_DIR}/out/arch/arm64/boot/Image"
-          cd "${KERNEL_DIR}"
-          [[ -f "${IMG_PATH}" ]] || { echo "::error::Image not found"; exit 1; }
-          IMG_SHA=$(sha256sum "${IMG_PATH}" | awk '{print $1}')
-          echo "IMG_SHA256=${IMG_SHA}" >> "${GITHUB_ENV}"
-          rm -rf "${TMP_DIR}" && mkdir -p "${TMP_DIR}"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export PATH="$CLANG_DIR/bin:$PATH"
+          DEF="arch/arm64/configs/${{ inputs.defconfig }}"
+          test -f "$DEF" || { echo "::error::Defconfig no existe: $DEF"; ls arch/arm64/configs/vendor/ | grep -i star; exit 1; }
 
-          AK3_DIR="${KERNEL_DIR}/AnyKernel3"
-          [[ -d "${AK3_DIR}" ]] || { echo "::error::AnyKernel3 not found"; exit 1; }
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/joel27/NonGKI_Kernel_Build_2nd/mainline/Patches/anykernel.sh -o "${AK3_DIR}/anykernel.sh"
-          chmod +x "${AK3_DIR}/anykernel.sh"
+          MERGE=""
+          if [ "${{ inputs.merge_qgki }}" = "true" ]; then
+            for f in ${MERGE_CONFIG_FILES//,/ }; do
+              [ -f "arch/arm64/configs/$f" ] && MERGE="$MERGE $f"
+            done
+          fi
+          make O=out "${{ inputs.defconfig }}" $MERGE
+
+          scripts/config --file out/.config \
+            -e KSU -d KSU_TRACEPOINT_HOOK -e KSU_MANUAL_HOOK \
+            -d HEADERS_INSTALL -d UAPI_HEADER_TEST
+
+          if [ "$SUSFS_BUILTIN" = "1" ]; then
+            for c in KSU_SUSFS KSU_SUSFS_HAS_MAGIC_MOUNT KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                     KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SUS_OVERLAYFS KSU_SUSFS_TRY_UMOUNT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+              scripts/config --file out/.config -e "$c"
+            done
+            echo "✅ Configs SUSFS habilitadas"
+          fi
+
+          if [ -d NoMount/kernel/src ] && grep -Rq 'config NOMOUNT' fs drivers kernel init security 2>/dev/null; then
+            scripts/config --file out/.config -e NOMOUNT
+          fi
+
+          make O=out olddefconfig
+
+          echo "=== Configs post-olddefconfig ==="
+          for c in CONFIG_KSU CONFIG_KSU_MANUAL_HOOK CONFIG_KSU_SUSFS; do
+            val=$(grep "^${c}=" out/.config || echo "NOT SET")
+            echo "  $c = $val"
+          done
+
+      - name: Verificar hooks KSU/SUSFS en fuentes
+        id: verify_pre
+        working-directory: kernel
+        run: |
+          echo "=== Hooks KSU/SUSFS en fs/ y security/ ==="
+          ksu_total=0
+          susfs_total=0
+          for f in fs/exec.c fs/open.c fs/stat.c fs/read_write.c fs/namei.c security/security.c; do
+            [ -f "$f" ] || continue
+            k=$(grep -cE "ksu_handle_" "$f" 2>/dev/null || echo 0)
+            s=$(grep -cE "susfs_" "$f" 2>/dev/null || echo 0)
+            echo "  $f: ksu=$k susfs=$s"
+            ksu_total=$((ksu_total + k))
+            susfs_total=$((susfs_total + s))
+          done
+          echo "Total KSU:   $ksu_total"
+          echo "Total SUSFS: $susfs_total"
+
+          if [ "$ksu_total" -lt 3 ]; then
+            echo "::error::KSU hooks insuficientes en fs/ ($ksu_total)"
+          fi
+          if [ "$SUSFS_BUILTIN" = "1" ] && [ "$susfs_total" -lt 3 ]; then
+            echo "::error::SUSFS_BUILTIN=1 pero pocos hooks susfs_* ($susfs_total)"
+          fi
+
+          echo "=== susfs.h accesible desde drivers/kernelsu ==="
+          ls -la drivers/kernelsu/susfs.h drivers/kernelsu/kernel/susfs.h 2>/dev/null || echo "no"
+
+      - name: Compilar Image
+        id: build
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export PATH="$CLANG_DIR/bin:$PATH"
+          export CCACHE_MAXSIZE=8G
+          ccache -z || true
+          KCFLAGS_EXTRA="-Wno-unused-function -Wno-unused-variable -Wno-frame-larger-than"
+          if [ "${{ inputs.strict_build }}" = "false" ]; then
+            KCFLAGS_EXTRA="$KCFLAGS_EXTRA -Wno-error"
+            echo "::warning::Modo NO estricto activado"
+          fi
+          make -j"$(nproc)" O=out Image \
+            CC="ccache clang" LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS="$KCFLAGS_EXTRA" \
+            2>&1 | tee "$LOG_DIR/build.log"
+          ccache -s || true
+          test -s out/arch/arm64/boot/Image
+
+      - name: Verificar KSU/SUSFS en vmlinux
+        id: verify_post
+        working-directory: kernel
+        run: |
+          if [ ! -f out/vmlinux ]; then
+            echo "::warning::vmlinux no encontrado"
+            exit 0
+          fi
+          KSU_SYMS=$(nm out/vmlinux 2>/dev/null | grep -cE " [tT] ksu_handle_" || echo 0)
+          SUSFS_SYMS=$(nm out/vmlinux 2>/dev/null | grep -ciE " [tT] susfs_" || echo 0)
+          EXECVEAT=$(nm out/vmlinux 2>/dev/null | grep "ksu_handle_execveat" | head -1 || echo "NOT FOUND")
+          echo "ksu_handle_* symbols: $KSU_SYMS"
+          echo "susfs_* symbols:      $SUSFS_SYMS"
+          echo "ksu_handle_execveat:  $EXECVEAT"
+
+          {
+            echo "### Símbolos en vmlinux"
+            echo "- ksu_handle_*: $KSU_SYMS"
+            echo "- susfs_*: $SUSFS_SYMS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$KSU_SYMS" -lt 5 ]; then
+            echo "::warning::Pocos ksu_handle_* ($KSU_SYMS)"
+          fi
+          if [ "$SUSFS_BUILTIN" = "1" ] && [ "$SUSFS_SYMS" -lt 5 ]; then
+            echo "::warning::Pocos susfs_* ($SUSFS_SYMS) pese a SUSFS built-in"
+          fi
+
+      - name: Empaquetar AnyKernel3
+        id: pack
+        run: |
+          set -euo pipefail
+          rm -rf ak3 && git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          cp kernel/out/arch/arm64/boot/Image ak3/Image
           sed -i \
-            -e 's/^name=.*/name="11U-FinaSU"/' \
             -e 's/^do\.devicecheck=.*/do.devicecheck=0/' \
             -e 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=1/' \
             -e 's/^BLOCK=.*/BLOCK=boot/' \
-            "${AK3_DIR}/anykernel.sh"
+            ak3/anykernel.sh
+          ZIP="${DEVICE_CODENAME}-FinaSU-SUSFS-5.4-HOS4-$(date -u +%Y%m%d%H%M%S).zip"
+          (cd ak3 && 7za a -tzip -mx9 "../$ZIP" ./* >/dev/null)
+          echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
 
-          cp -v "${IMG_PATH}" "${TMP_DIR}/Image"
-          TMP_SHA=$(sha256sum "${TMP_DIR}/Image" | awk '{print $1}')
-          [[ "${IMG_SHA}" == "${TMP_SHA}" ]] || { echo "::error::Hash mismatch"; exit 1; }
-
-          if [[ "${{ env.PACK_KMODULES }}" == "true" ]]; then
-            MOD_DIR="${TMP_DIR}/modules/vendor/lib/modules"
-            mkdir -p "${MOD_DIR}"
-            find . -name "*.ko" -type f -print0 | xargs -0 cp -t "${MOD_DIR}/" 2>/dev/null || true
-            module_count=$(find "${MOD_DIR}" -name "*.ko" | wc -l)
-            [[ ${module_count} -eq 0 ]] && rm -rf "${TMP_DIR}/modules"
-          fi
-          cp -rp "${AK3_DIR}"/* "${TMP_DIR}/"
-          cd "${TMP_DIR}"
-          7za a -tzip -mx9 -mmt=on package.zip ./* >/dev/null
-          cd "${GITHUB_WORKSPACE}"
-
-          FINAL_ZIP="Kernel-FinaSU-TechMaster-11U-${TIME}.zip"
-          cp -fp "${TMP_DIR}/package.zip" "${FINAL_ZIP}"
-          echo "PACK_NAME=${FINAL_ZIP}" >> "${GITHUB_ENV}"
-          rm -rf "${TMP_DIR}"
-
-      - name: 🚀 Upload Artifact to Actions
-        id: upload
-        uses: actions/upload-artifact@v7
-        if: env.PACK_METHOD == 'AnyKernel3'
-        with:
-          name: Star-Kernel-FinaSU-Tech
-          path: ${{ env.PACK_NAME }}
-          compression-level: 0
-
-      - name: 📝 Informe de compilación (éxito o fallo)
+      - name: Informe rápido
         id: report
-        if: ${{ always() }}
-        shell: bash {0}
-        env:
-          JOB_STATUS: ${{ job.status }}
-          O_CHECKOUT: ${{ steps.checkout.outcome }}
-          O_ENV: ${{ steps.env.outcome }}
-          O_READY: ${{ steps.ready.outcome }}
-          O_COMPAT_HDR: ${{ steps.compat_hdr.outcome }}
-          O_FINASU_54: ${{ steps.finasu_54.outcome }}
-          O_SUSFS: ${{ steps.susfs.outcome }}
-          O_NOKPROBE: ${{ steps.nokprobe.outcome }}
-          O_EXTRA: ${{ steps.extra.outcome }}
-          O_REKERNEL: ${{ steps.rekernel.outcome }}
-          O_DROID: ${{ steps.droid.outcome }}
-          O_BASEBAND: ${{ steps.baseband.outcome }}
-          O_NOMOUNT: ${{ steps.nomount.outcome }}
-          O_FGETPRIORITY: ${{ steps.fgetpriority.outcome }}
-          O_VPNHIDE: ${{ steps.vpnhide.outcome }}
-          O_STOCK: ${{ steps.stock.outcome }}
-          O_AUDIT_KSU: ${{ steps.audit_ksu.outcome }}
-          O_BUILD: ${{ steps.build.outcome }}
-          O_PACK: ${{ steps.pack.outcome }}
-          O_UPLOAD: ${{ steps.upload.outcome }}
+        if: always()
         run: |
-          K="$GITHUB_WORKSPACE/device_kernel"
-          R="$GITHUB_WORKSPACE/build-report.txt"
-          B=""
-          for c in "$K/build_full.log" "$K/build.log" "$K/out/build.log" "$GITHUB_WORKSPACE/build_full.log"; do
-            [ -f "$c" ] && { B="$c"; break; }
-          done
-          case "$JOB_STATUS" in
-            success) RES="EXITO" ;;
-            cancelled) RES="CANCELADO" ;;
-            *) RES="FALLO" ;;
-          esac
-          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
-          REL=""
-          [ -f "$K/out/include/generated/utsrelease.h" ] && REL=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "$K/out/include/generated/utsrelease.h")
           {
-            echo "===== Xiaomi 11U (FinaSU): informe de compilacion ====="
-            echo "Resultado: $RES | duracion: $((DUR/60)) min $((DUR%60)) s"
-            echo "Kernel: $KERNEL_SOURCE @ $KERNEL_BRANCH | commit: $(git -C "$K" log -1 --format='%h %s' 2>/dev/null || echo n/d)"
-            echo "Version compilada: ${REL:-(no generada)}"
-            echo "--- Pasos ---"
-            env | grep '^O_' | sort | sed 's/^O_//'
-            if [ "$JOB_STATUS" != "success" ] && [ -n "$B" ]; then
-              echo "--- Primeros errores ---"
-              grep -nE "error:|Error [0-9]+" "$B" | head -n 20
-            fi
-            echo "--- Componentes ---"
-            for d in "$K/drivers/kernelsu" "$K/KernelSU" "$K/FinaSU"; do
-              [ -d "$d/.git" ] && echo "$d: $(git -C "$d" remote get-url origin 2>/dev/null) @ $(git -C "$d" log -1 --format='%h %s')"
-            done
-            [ -f "$K/out/.config" ] && grep -E '^(# )?CONFIG_(KSU|FINASU|BAKASU|LTO_CLANG|CFI_CLANG)|NOMOUNT' "$K/out/.config" | head -n 60 || true
-            echo "--- Archivos .rej ---"
-            echo "Total .rej: $(find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | wc -l)"
-            find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
-            echo "--- Hashes ---"
-            [ -f "$K/out/arch/arm64/boot/Image" ] && echo "Image sha256: ${IMG_SHA256:-n/d}"
-            [ -n "${PACK_NAME:-}" ] && [ -f "$GITHUB_WORKSPACE/$PACK_NAME" ] && echo "ZIP sha256: $(sha256sum "$GITHUB_WORKSPACE/$PACK_NAME" | awk '{print $1}')"
-            echo "--- Compat header ---"
-            [ -f "$K/include/linux/ksu_compat_54.h" ] && echo "OK ($(wc -l < "$K/include/linux/ksu_compat_54.h") lineas)" || echo "NO"
-          } > "$R" 2>&1
-          {
-            echo "### $RES · Xiaomi 11U (FinaSU)"
-            echo '```'
-            head -n 90 "$R"
-            echo '```'
+            echo "### Build FinaSU+SUSFS 5.4 HOS4 (${{ job.status }})"
+            echo "- Kernel: \`${KERNEL_REPO}\` @ \`${{ inputs.kernel_ref }}\`"
+            echo "- Defconfig: \`${{ inputs.defconfig }}\`"
+            echo "- FinaSU ref: \`${{ inputs.finasu_ref }}\`"
+            echo "- SUSFS built-in: \`$SUSFS_BUILTIN\` (versión \`$SUSFS_VER\`)"
+            echo "- ZIP: \`${ZIP_NAME:-no generado}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 📤 Subir informe de compilación
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: Star-Kernel-FinaSU-Report-${{ github.run_number }}
-          path: build-report.txt
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: 📝 Upload Build Log Artifact
+      - name: Subir artefacto y logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Kernel-Compilation-Full-Log
-          path: device_kernel/build_full.log
+          name: finasu-54-hos4-${{ github.run_number }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            logs/*.log
           if-no-files-found: ignore
+
+      - name: Publicar Release (opcional)
+        if: inputs.publish_release == 'true' && success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="finasu_54_hos4_${{ github.run_number }}"
+          gh release create "$TAG" "${{ env.ZIP_NAME }}" \
+            --title "FinaSU+SUSFS 5.4 HOS4 (${{ env.DEVICE_CODENAME }}) #${{ github.run_number }}" \
+            --generate-notes || \
+            gh release upload "$TAG" "${{ env.ZIP_NAME }}" --clobber
