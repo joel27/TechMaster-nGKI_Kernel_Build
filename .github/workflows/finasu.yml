@@ -160,14 +160,28 @@ jobs:
               '}\n'
           )
 
-          def inject_after_includes(text: str, shim: str) -> str:
-              if "ksu_security_inode_init_security_anon_54" in text:
-                  return text
+          def inject_anon_shim(text: str) -> str:
+              # Elimina cualquier definición previa mal ubicada para evitar duplicados
+              text = re.sub(
+                  r"static inline int ksu_security_inode_init_security_anon_54\b.*?\n\}\n",
+                  "",
+                  text,
+                  flags=re.S,
+              )
+              # Inserta justo antes de la primera función que lo invoque (fuera de la propia firma)
+              call_match = re.search(r"^[ \t]*[^\n]*\bksu_security_inode_init_security_anon_54\s*\(", text, flags=re.M)
+              fn_starts = [m.start() for m in re.finditer(r"^[a-zA-Z_][a-zA-Z0-9_ *\t]+\([^{;]*\)\s*\{", text, flags=re.M)]
+              if call_match:
+                  target_pos = 0
+                  for pos in fn_starts:
+                      if pos < call_match.start():
+                          target_pos = pos
+                  return text[:target_pos] + SHIM_ANON + "\n" + text[target_pos:]
               matches = list(re.finditer(r"^#include[^\n]*\n", text, flags=re.M))
               if matches:
                   pos = matches[-1].end()
-                  return text[:pos] + "\n" + shim + "\n" + text[pos:]
-              return shim + "\n" + text
+                  return text[:pos] + "\n" + SHIM_ANON + "\n" + text[pos:]
+              return SHIM_ANON + "\n" + text
 
           done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0}
           for dp, _, files in os.walk(root):
@@ -190,9 +204,10 @@ jobs:
                           s,
                       )
                       done["path_mount"] += n
-                      if n:
+                      if n and "ksu_make_root_private_54" not in s.split("ksu_make_root_private_54")[0]:
                           s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM_MOUNT, 1)
                   if f == "file_wrapper.c":
+                      s = re.sub(r"\bksu_security_inode_init_security_anon_54\b", "security_inode_init_security_anon", s)
                       s, n = re.subn(
                           r"\bsecurity_inode_init_security_anon\b",
                           "ksu_security_inode_init_security_anon_54",
@@ -200,7 +215,10 @@ jobs:
                       )
                       done["anon_sec"] += n
                       if n:
-                          s = inject_after_includes(s, SHIM_ANON)
+                          s = inject_anon_shim(s)
+                          if "static inline int ksu_security_inode_init_security_anon_54(" not in s:
+                              print("::error::No se pudo inyectar SHIM_ANON en file_wrapper.c")
+                              sys.exit(1)
                   if s != o:
                       open(p, "w").write(s)
 
