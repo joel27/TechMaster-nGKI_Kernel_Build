@@ -487,4 +487,19 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 📤 Subir informe de comp
+      - name: 📤 Subir informe de compilación
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Star-Kernel-FinaSU-Report-${{ github.run_number }}
+          path: build-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 📝 Upload Build Log Artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Kernel-Compilation-Full-Log
+          path: device_kernel/build_full.log
+          if-no-files-found: ignore
