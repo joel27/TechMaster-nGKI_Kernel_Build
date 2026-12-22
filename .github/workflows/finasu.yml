@@ -165,6 +165,24 @@ jobs:
             sed -i 's/^\([[:space:]]*\$(error .*TP hooks.*\)$/# \1/' drivers/kernelsu/Kbuild
           fi
 
+      - name: Shim pgtable.h para FinaSU en 5.4
+        id: pgtable_shim
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          if [ ! -f include/linux/pgtable.h ] && [ -f arch/arm64/include/asm/pgtable.h ]; then
+            mkdir -p drivers/kernelsu/include/linux
+            cat > drivers/kernelsu/include/linux/pgtable.h <<'EOF'
+          #ifndef _KSU_SHIM_LINUX_PGTABLE_H
+          #define _KSU_SHIM_LINUX_PGTABLE_H
+          #include <asm/pgtable.h>
+          #endif
+          EOF
+            grep -q 'drivers/kernelsu/include' drivers/kernelsu/Kbuild 2>/dev/null || \
+              printf '\nccflags-y += -I$(src)/include\n' >> drivers/kernelsu/Kbuild
+          fi
+          grep -rl 'linux/pgtable\.h' FinaSU_src/kernel drivers/kernelsu 2>/dev/null | xargs -r sed -i 's|#include <linux/pgtable\.h>|#include <asm/pgtable.h>|g' || true
+
       - name: Integrar NoMount (opcional, reversible)
         id: nomount
         if: inputs.nomount_enable == 'true'
