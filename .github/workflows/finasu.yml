@@ -115,67 +115,72 @@ jobs:
         id: ready
         uses: ./.github/workflows/build-ready
 
-      - name: 🛠️ Shim pgtable.h para FinaSU en 5.4
-        id: pgtable_shim
+      - name: 🛠️ Compatibilidad FinaSU con 5.4
+        id: finasu_54
         shell: bash
         run: |
           set -euo pipefail
-          K="$GITHUB_WORKSPACE/device_kernel"
-          cd "$K"
-          if [ ! -f include/linux/pgtable.h ] && [ -f arch/arm64/include/asm/pgtable.h ]; then
-            for dir in drivers/kernelsu FinaSU/kernel; do
-              if [ -d "$dir" ]; then
-                mkdir -p "$dir/include/linux"
-                printf '#ifndef _KSU_SHIM_LINUX_PGTABLE_H\n#define _KSU_SHIM_LINUX_PGTABLE_H\n#include <asm/pgtable.h>\n#endif\n' > "$dir/include/linux/pgtable.h"
-                if [ -f "$dir/Kbuild" ] && ! grep -q 'include' "$dir/Kbuild"; then
-                  printf '\nccflags-y += -I$(src)/include\n' >> "$dir/Kbuild"
-                fi
-              fi
-            done
-          fi
-          grep -rl 'linux/pgtable\.h' FinaSU KernelSU drivers/kernelsu 2>/dev/null | xargs -r sed -i 's|#include <linux/pgtable\.h>|#include <asm/pgtable.h>|g' || true
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          python3 - <<'PY'
+          import os, re, sys
 
-      - name: 🛠️ Shim strncpy_from_user_nofault para FinaSU en 5.4
-        id: uaccess_shim
-        shell: bash
-        run: |
-          set -euo pipefail
-          K="$GITHUB_WORKSPACE/device_kernel"
-          cd "$K"
-          if grep -rq 'strncpy_from_unsafe_user' include/ arch/arm64/include/ 2>/dev/null; then
-            map_fn="strncpy_from_unsafe_user"
-          else
-            map_fn="strncpy_from_user"
-          fi
-          echo "Mapeando strncpy_from_user_nofault -> ${map_fn}"
-          for root in drivers/kernelsu FinaSU KernelSU; do
-            [ -e "$root" ] || continue
-            find -L "$root" -type f \( -name '*.c' -o -name '*.h' \) -print0 | \
-              xargs -0 grep -l 'strncpy_from_user_nofault' 2>/dev/null | \
-              xargs -r sed -i "s/\bstrncpy_from_user_nofault\b/${map_fn}/g" || true
-          done
-          grep -rn 'strncpy_from_user_nofault' drivers/kernelsu FinaSU 2>/dev/null && exit 1 || true
+          root = next(
+              (os.path.realpath(d) for d in ("drivers/kernelsu", "FinaSU/kernel", "KernelSU/kernel") if os.path.isdir(d)),
+              None,
+          )
+          if not root:
+              print("::error::no encuentro el código de FinaSU")
+              sys.exit(1)
 
-      - name: 🛠️ Shim copy_to_kernel_nofault para FinaSU en 5.4
-        id: kernel_write_shim
-        shell: bash
-        run: |
-          set -euo pipefail
-          K="$GITHUB_WORKSPACE/device_kernel"
-          cd "$K"
-          if grep -rq 'probe_kernel_write' include/ arch/arm64/include/ 2>/dev/null; then
-            map_fn="probe_kernel_write"
-          else
-            map_fn="copy_to_user"
-          fi
-          echo "Mapeando copy_to_kernel_nofault -> ${map_fn}"
-          for root in drivers/kernelsu FinaSU KernelSU; do
-            [ -e "$root" ] || continue
-            find -L "$root" -type f \( -name '*.c' -o -name '*.h' \) -print0 | \
-              xargs -0 grep -l 'copy_to_kernel_nofault' 2>/dev/null | \
-              xargs -r sed -i "s/\bcopy_to_kernel_nofault\b/${map_fn}/g" || true
-          done
-          grep -rn 'copy_to_kernel_nofault' drivers/kernelsu FinaSU 2>/dev/null && exit 1 || true
+          RENAME = {
+              "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
+              "copy_from_kernel_nofault": "probe_kernel_read",
+              "copy_to_kernel_nofault": "probe_kernel_write",
+          }
+
+          SHIM = (
+              '#include <linux/uaccess.h>\n'
+              'static int ksu_make_root_private_54(void)\n'
+              '{\n'
+              '    mm_segment_t old_fs = get_fs();\n'
+              '    long ret;\n'
+              '    set_fs(KERNEL_DS);\n'
+              '    ret = do_mount(NULL, (const char __user *)"/", NULL, MS_PRIVATE | MS_REC, NULL);\n'
+              '    set_fs(old_fs);\n'
+              '    return ret;\n'
+              '}\n'
+          )
+
+          done = {"pgtable": 0, "path_mount": 0}
+          for dp, _, files in os.walk(root):
+              if "riscv64" in dp:
+                  continue
+              for f in files:
+                  if not f.endswith((".c", ".h")):
+                      continue
+                  p = os.path.join(dp, f)
+                  s = o = open(p, errors="replace").read()
+                  for old, new in RENAME.items():
+                      s = re.sub(r"\b%s\b" % old, new, s)
+                  s, n = re.subn(r"#include <linux/pgtable\.h>", "#include <asm/pgtable.h>", s)
+                  done["pgtable"] += n
+                  s = re.sub(r"#include <linux/minmax\.h>\n", "", s)
+                  if f == "su_mount_ns.c":
+                      s, n = re.subn(
+                          r"path_mount\(NULL, &root_path, NULL, MS_PRIVATE \| MS_REC, NULL\)",
+                          "ksu_make_root_private_54()",
+                          s,
+                      )
+                      done["path_mount"] += n
+                      if n:
+                          s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM, 1)
+                  if s != o:
+                      open(p, "w").write(s)
+
+          print(done)
+          if not all(done.values()):
+              print("::warning::revisa: algún parche no coincidió")
+          PY
 
       - name: 🪝 Patch Kernel of SUSFS
         id: susfs
@@ -306,9 +311,7 @@ jobs:
           O_CHECKOUT: ${{ steps.checkout.outcome }}
           O_ENV: ${{ steps.env.outcome }}
           O_READY: ${{ steps.ready.outcome }}
-          O_PGTABLE_SHIM: ${{ steps.pgtable_shim.outcome }}
-          O_UACCESS_SHIM: ${{ steps.uaccess_shim.outcome }}
-          O_KERNEL_WRITE_SHIM: ${{ steps.kernel_write_shim.outcome }}
+          O_FINASU_54: ${{ steps.finasu_54.outcome }}
           O_SUSFS: ${{ steps.susfs.outcome }}
           O_NOKPROBE: ${{ steps.nokprobe.outcome }}
           O_EXTRA: ${{ steps.extra.outcome }}
