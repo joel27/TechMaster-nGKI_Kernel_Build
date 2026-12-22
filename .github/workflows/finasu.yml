@@ -350,6 +350,7 @@ jobs:
 
           done = {
               "filter_count": 0,
+              "user_nofault": 0,
               "compat_included": 0,
               "put_task_struct_hdr": 0,
               "pgtable": 0,
@@ -392,6 +393,33 @@ jobs:
                   if not has_filter_count:
                       s, n = re.subn(r"atomic_set\(\s*&[\w.>-]*seccomp\.filter_count\s*,[^;]*\);", "do { } while (0);", s)
                       done["filter_count"] += n
+
+                  # copy_{from,to}_user_nofault (5.8+)
+                  used = []
+                  for way, dst, src, ptr in (("from", "void *dst", "const void __user *src", "src"),
+                                             ("to", "void __user *dst", "const void *src", "dst")):
+                      name = f"copy_{way}_user_nofault"
+                      if kernel_has(name):
+                          continue
+                      s, n = re.subn(r"\b%s\b" % name, f"ksu_{name}_54", s)
+                      if n:
+                          done["user_nofault"] += n
+                          used.append(
+                              f"static inline long ksu_{name}_54({dst}, {src}, size_t size)\n"
+                              "{\n"
+                              "    long ret = -EFAULT;\n"
+                              "    mm_segment_t old_fs = get_fs();\n"
+                              "    set_fs(USER_DS);\n"
+                              "    pagefault_disable();\n"
+                              f"    if (access_ok({ptr}, size))\n"
+                              f"        ret = __copy_{way}_user_inatomic(dst, src, size);\n"
+                              "    pagefault_enable();\n"
+                              "    set_fs(old_fs);\n"
+                              "    return ret ? -EFAULT : 0;\n"
+                              "}\n"
+                          )
+                  if used:
+                      s = inject_after_includes(s, "/* ksu_user_nofault_54 */\n#include <linux/uaccess.h>\n" + "".join(used))
 
                   for old, new in RENAME.items():
                       if kernel_has(old):
