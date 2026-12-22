@@ -230,7 +230,9 @@ jobs:
               print(f"::error::compat header no encontrado: {compat_hdr}")
               sys.exit(1)
 
+          # ============================================================
           # Pre-scan del kernel para saber qué símbolos ya tiene
+          # ============================================================
           kernel_src = []
           for base in ("include", "arch/arm64/include"):
               bd = os.path.join(KERNEL_ROOT, base)
@@ -252,27 +254,20 @@ jobs:
               pat = r"\b%s\s*\(|^[ \t]*#[ \t]*define[ \t]+%s\b|^[ \t]*%s\b[ \t]*(?:[,=]|$)" % (n, n, n)
               return re.search(pat, kernel_src, flags=re.M) is not None
 
-          # Auto-recorte del header compat: quitar shims que el kernel ya tiene
+          # ============================================================
+          # Auto-recorte del header compat: quitar shims ya presentes
+          # ============================================================
           def prune_header():
               with open(compat_hdr) as fh:
                   hdr = fh.read()
-              # Quitar cada bloque #ifndef X ... #endif si el kernel ya tiene X
               lines = hdr.split("\n")
               out = []
               i = 0
-              skip_map = {}
               while i < len(lines):
                   m = re.match(r"^#ifndef (?!__KSU)(\w+)\s*$", lines[i])
-                  if m and m.group(1) not in ("mmap_read_lock","mmap_write_lock","mmap_read_unlock","mmap_write_unlock",
-                                              "TWA_RESUME","TWA_SIGNAL","TWA_NONE","__is_constexpr",
-                                              "tasklet_setup","from_tasklet","strncpy_from_user_nofault",
-                                              "copy_from_kernel_nofault","copy_to_kernel_nofault",
-                                              "SECCOMP_ARCH_NATIVE_NR"):
-                      pass
                   if m:
                       sym = m.group(1)
                       if kernel_has(sym):
-                          # skip this block
                           depth = 0
                           j = i
                           while j < len(lines):
@@ -483,7 +478,8 @@ jobs:
               "seccomp_filter_count": 0,
               "fsnotify": 0,
               "do_faccessat": 0,
-              "user_nofault": 0,
+              "user_nofault_from": 0,
+              "user_nofault_to": 0,
               "selinux_stubbed": 0,
               "rename_calls": 0,
           }
@@ -508,7 +504,6 @@ jobs:
                   if not fn.endswith((".c", ".h")):
                       continue
                   p = os.path.join(dp, fn)
-                  # Skip already-wrapped selinux files
                   try:
                       s0 = open(p, errors="replace").read()
                       if "KSU_54_STUB_MARKER" in s0:
@@ -540,16 +535,32 @@ jobs:
                       s, n = re.subn(r"atomic_set\(\s*&[\w.>-]*seccomp\.filter_count\s*,[^;]*\);", "do { } while (0);", s)
                       done["seccomp_filter_count"] += n
 
-                  # user_nofault
-                  for way, dst, src, ptr in (("from", "void *dst", "const void __user *src", "src"),
-                                             ("to", "void __user *dst", "const void *src", "dst")):
+                  # ------------------------------------------------------
+                  # user_nofault shims (5.8+): rename inline + inject
+                  # Cada dirección tiene su propio marker para permitir
+                  # inyección independiente.
+                  # ------------------------------------------------------
+                  for way, dst, src, ptr in (
+                      ("from", "void *dst", "const void __user *src", "src"),
+                      ("to",   "void __user *dst", "const void *src", "dst"),
+                  ):
                       name = f"copy_{way}_user_nofault"
+                      # Si kernel ya lo tiene (backport), no tocar
                       if kernel_has(name):
                           continue
                       new_name = f"ksu_{name}_54"
-                      if new_name not in s:
+                      # Solo procesar si el nombre viejo aparece en el archivo
+                      if not re.search(r"\b%s\b" % name, s):
                           continue
+                      # Rename inline: old -> new
+                      s = re.sub(r"\b%s\b" % name, new_name, s)
+                      # Inject shim si la firma no está ya
+                      if f"static inline long {new_name}(" in s:
+                          continue
+                      marker = f"/* ksu_user_nofault_{way}_54 */"
                       shim = (
+                          f"{marker}\n"
+                          f"#include <linux/uaccess.h>\n"
                           f"static inline long {new_name}({dst}, {src}, size_t size)\n"
                           "{\n"
                           "    long ret = -EFAULT;\n"
@@ -563,8 +574,8 @@ jobs:
                           "    return ret ? -EFAULT : 0;\n"
                           "}\n"
                       )
-                      s = inject_after_includes(s, "/* ksu_user_nofault_54 */\n#include <linux/uaccess.h>\n" + shim)
-                      done["user_nofault"] += 1
+                      s = inject_after_includes(s, shim)
+                      done[f"user_nofault_{way}"] += 1
 
                   for old, new in RENAME.items():
                       if kernel_has(old):
@@ -705,6 +716,8 @@ jobs:
           ls -l "$K/include/linux/ksu_compat_54.h" 2>/dev/null || echo "NO generado"
           echo "--- SELinux stubs ---"
           grep -l "KSU_54_STUB_MARKER" "$K"/drivers/kernelsu/selinux/*.c 2>/dev/null || echo "no stubs"
+          echo "--- user_nofault shims ---"
+          grep -rn "ksu_copy_from_user_nofault_54\|ksu_copy_to_user_nofault_54" "$K/drivers/kernelsu" 2>/dev/null | head -n 20 || echo "no shims"
 
       - name: 🚀 Build Process
         id: build
