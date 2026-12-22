@@ -120,7 +120,6 @@ jobs:
             fi
           done
 
-          # FIX 1: pipefail-safe (subshell wrap)
           HOOK_CNT=$( { grep -cE "susfs_handle_|susfs_set_|susfs_is_" fs/exec.c fs/namei.c fs/open.c fs/stat.c 2>/dev/null || true; } | awk -F: '{s+=$2} END {print s+0}' )
           echo "  hooks susfs_* en fs/: $HOOK_CNT"
           [ "$HOOK_CNT" -gt 0 ] && BUILTIN=1
@@ -278,7 +277,6 @@ jobs:
           done
           echo "Total hooks aplicados: $APPLIED"
 
-          # FIX 2: pipefail-safe (|| true en vez de || echo 0)
           CNT=$(grep -cE "ksu_handle_" fs/exec.c 2>/dev/null || true)
           CNT=${CNT:-0}
           echo "ksu_handle_* en fs/exec.c: $CNT"
@@ -294,7 +292,6 @@ jobs:
           if [ "$SUSFS_BUILTIN" = "1" ]; then
             echo "✅ SUSFS kernel-side ya en el kernel ($SUSFS_H / $SUSFS_C)"
 
-            # FIX 3: pipefail-safe + patrón más amplio + -I (skip binarios)
             KSU_SUSFS_FILES=$(grep -rlI "susfs" drivers/kernelsu 2>/dev/null | wc -l || true)
             KSU_SUSFS_FILES=${KSU_SUSFS_FILES:-0}
             echo "FinaSU files con 'susfs': $KSU_SUSFS_FILES"
@@ -358,7 +355,7 @@ jobs:
             echo "⚠  SUSFS NO detectado en el kernel"
           fi
 
-      - name: Compatibilidad FinaSU 5.4 (auto-recorte + SUSFS-aware)
+      - name: Compatibilidad FinaSU 5.4 (auto-recorte + stub SELinux)
         id: compat
         working-directory: kernel
         run: |
@@ -654,18 +651,25 @@ jobs:
               "selinux_stubbed": 0, "rename_calls": 0,
           }
 
-          if not susfs_builtin:
-              sd = os.path.join(root, "selinux")
-              if os.path.isdir(sd):
-                  for fn in ("sepolicy.c", "rules.c"):
-                      fp = os.path.join(sd, fn)
-                      if os.path.exists(fp):
-                          n = stub_all_functions(fp)
-                          if n:
-                              done["selinux_stubbed"] += 1
-                              print(f"   stubbed {fn}: {n} funcs")
+          # ============================================================
+          # Stub SELinux SIEMPRE en 5.4 (independiente de SUSFS)
+          #   Motivo: struct selinux_state.{policy_mutex,policy} y
+          #   struct selinux_policy.{sidtab,policydb,latest_granting}
+          #   son 5.10+. SUSFS built-in NO cambia esto — son cosas
+          #   independientes (SUSFS oculta archivos; FinaSU modifica
+          #   el policydb SELinux en runtime).
+          # ============================================================
+          sd = os.path.join(root, "selinux")
+          if os.path.isdir(sd):
+              for fn in ("sepolicy.c", "rules.c"):
+                  fp = os.path.join(sd, fn)
+                  if os.path.exists(fp):
+                      n = stub_all_functions(fp)
+                      if n:
+                          done["selinux_stubbed"] += 1
+                          print(f"   stubbed {fn}: {n} funcs")
           else:
-              print("   SUSFS built-in: NO stub sepolicy.c/rules.c")
+              print("   no hay dir selinux/ en FinaSU")
 
           has_mmap_lock_hdr = os.path.exists(os.path.join(KERNEL_ROOT, "include/linux/mmap_lock.h"))
           sec_h = os.path.join(KERNEL_ROOT, "include/linux/seccomp.h")
@@ -883,7 +887,6 @@ jobs:
           susfs_total=0
           for f in fs/exec.c fs/open.c fs/stat.c fs/read_write.c fs/namei.c security/security.c; do
             [ -f "$f" ] || continue
-            # FIX 4: pipefail-safe
             k=$(grep -cE "ksu_handle_" "$f" 2>/dev/null || true)
             s=$(grep -cE "susfs_" "$f" 2>/dev/null || true)
             k=${k:-0}
@@ -936,7 +939,6 @@ jobs:
             echo "::warning::vmlinux no encontrado"
             exit 0
           fi
-          # FIX 5: pipefail-safe
           KSU_SYMS=$(nm out/vmlinux 2>/dev/null | grep -cE " [tT] ksu_handle_" || true)
           SUSFS_SYMS=$(nm out/vmlinux 2>/dev/null | grep -ciE " [tT] susfs_" || true)
           KSU_SYMS=${KSU_SYMS:-0}
