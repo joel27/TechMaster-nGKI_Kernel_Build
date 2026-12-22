@@ -374,9 +374,6 @@ jobs:
               sys.exit(1)
           print(f"FinaSU root: {root}")
 
-          susfs_builtin = os.environ.get("SUSFS_BUILTIN") == "1"
-          print(f"SUSFS built-in: {susfs_builtin}")
-
           kernel_src = []
           for base in ("include", "arch/arm64/include"):
               bd = os.path.join(KERNEL_ROOT, base)
@@ -588,86 +585,98 @@ jobs:
               '}\n'
           )
 
-          def stub_all_functions(fpath):
-              content = open(fpath, errors="replace").read()
-              if "KSU_54_STUB_MARKER" in content:
+          def make_stub_body(sig):
+              """Devuelve el body stub para la firma dada."""
+              before = sig.split("(")[0].strip()
+              if "*" in before:
+                  return " { return NULL; }"
+              toks = before.split()
+              while toks and toks[-1].startswith("__"):
+                  toks.pop()
+              if len(toks) >= 2 and toks[-2] == "void":
+                  return " { }"
+              return " { return 0; }"
+
+          def stub_selinux_file(h_path, c_path):
+              """Stubber robusto: header-first, .c-regex como fallback.
+              Devuelve número de funciones stubbeadas."""
+              c_content = open(c_path, errors="replace").read()
+              if "KSU_54_STUB_MARKER" in c_content:
                   return 0
-              out = []
-              i = 0
-              count = 0
-              # FIX: usar ^ en vez de (?:^|\n) para no consumir el newline
-              # El (?:^|\n) consumía el \n y lo perdía al hacer .strip(),
-              # fusionando `#if ... 0)static ...` en la misma línea.
-              while i < len(content):
-                  m = re.search(
-                      r'^([ \t]*(?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
-                      r'[a-zA-Z_][\w\s\*]*?\s+\w+\s*\([^;{]*?\)\s*)\{',
-                      content[i:], re.M)
-                  if not m:
-                      out.append(content[i:])
-                      break
-                  sig_start = i + m.start()
-                  brace_pos = i + m.end() - 1
-                  sig = content[sig_start:brace_pos].strip()
-                  out.append(content[i:sig_start])
-                  before = sig.split("(")[0].strip()
-                  if "*" in before:
-                      body = " { return NULL; }"
-                  else:
-                      toks = before.split()
-                      while toks and toks[-1].startswith("__"):
-                          toks.pop()
-                      if len(toks) >= 2 and toks[-2] == "void":
-                          body = " { }"
-                      else:
-                          body = " { return 0; }"
-                  out.append(sig + body)
-                  depth = 1
-                  j = brace_pos + 1
-                  while j < len(content) and depth > 0:
-                      c = content[j]
-                      if c == '{': depth += 1
-                      elif c == '}': depth -= 1
-                      j += 1
-                  count += 1
-                  i = j
-              if count == 0:
+
+              stubs = {}  # fname -> stub_line
+
+              # --- Barrera 1: header prototypes (source of truth) ---
+              if os.path.exists(h_path):
+                  h_content = open(h_path, errors="replace").read()
+                  # Prototype: [extern] <ret_type_and_name>(<args>);
+                  # Uso re.S para multiline, normalizo espacios en `sig`.
+                  for m in re.finditer(
+                      r'^\s*(?:extern\s+)?([a-zA-Z_][\w\s\*]*?\s*\w+\s*\([^;{]*?\))\s*;',
+                      h_content, re.M | re.S
+                  ):
+                      sig = " ".join(m.group(1).split())
+                      if "typedef" in sig:
+                          continue
+                      # Saltar static inline (definidos en el header)
+                      nm = re.match(r'^(.*?)(\w+)\s*\(', sig)
+                      if not nm:
+                          continue
+                      ret_type = nm.group(1).strip()
+                      if ret_type.startswith("static ") or "inline" in ret_type.split():
+                          continue
+                      fname = nm.group(2)
+                      stubs[fname] = f"{sig}{make_stub_body(sig)}"
+
+              # --- Barrera 2: .c regex fallback (con fix de `*` pegado) ---
+              # Patrón: `^sig*[ \t]*{` con `[\s\*]+` antes del nombre
+              for m in re.finditer(
+                  r'^([ \t]*)((?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
+                  r'[a-zA-Z_][\w\s\*]*?[\s\*]+\w+\s*\([^;{]*?\))\s*\{',
+                  c_content, re.M
+              ):
+                  sig_raw = m.group(2).strip()
+                  if sig_raw.startswith("static "):
+                      continue
+                  nm = re.match(r'^(.*?)(\w+)\s*\(', sig_raw)
+                  if not nm:
+                      continue
+                  fname = nm.group(2)
+                  if fname in stubs:
+                      continue
+                  stubs[fname] = f"{sig_raw}{make_stub_body(sig_raw)}"
+
+              if not stubs:
+                  print(f"   ::warning:: no stubs for {os.path.basename(c_path)}")
                   return 0
-              stubbed = "".join(out)
 
-              # Sanity: comprobar que no se desbalanceó #if/#endif
-              pre_b = len(re.findall(r'^\s*#\s*if(?:def|ndef)?\b', content, re.M))
-              end_b = len(re.findall(r'^\s*#\s*endif\b', content, re.M))
-              pre_a = len(re.findall(r'^\s*#\s*if(?:def|ndef)?\b', stubbed, re.M))
-              end_a = len(re.findall(r'^\s*#\s*endif\b', stubbed, re.M))
-              if (pre_b, end_b) != (pre_a, end_a):
-                  print(f"::warning::Preprocessor counts changed in {os.path.basename(fpath)}: if {pre_b}->{pre_a}, endif {end_b}->{end_a}")
+              # Validación: ¿quedó algún `policydb` en el branch stub?
+              stub_text = "\n".join(stubs.values())
+              suspicious = [
+                  r'\bpolicydb\b',
+                  r'\bpolicy_mutex\b',
+                  r'\bsidtab\b',
+                  r'\.latest_granting\b',
+              ]
+              for pat in suspicious:
+                  if re.search(pat, stub_text):
+                      print(f"   ::warning:: {os.path.basename(c_path)}: '{pat}' aún en stubs")
 
-              # Sanity: ninguna directiva preprocesador debe tener código pegado
-              merged = []
-              for line in stubbed.split("\n"):
-                  m2 = re.match(r'^\s*#(if|ifdef|ifndef|elif|else|endif)\b(.*)$', line)
-                  if m2:
-                      rest = m2.group(2)
-                      # Un `#if ... 0)static` sería el bug típico
-                      if re.search(r'\)\s*(?:static|inline|void|int|char|struct|extern)\b', rest):
-                          merged.append(line[:80])
-              if merged:
-                  print(f"::warning::Posible directiva preprocesador fusionada en {os.path.basename(fpath)}:")
-                  for ml in merged[:3]:
-                      print(f"   {ml}")
-
-              stripped = content.replace("#include <linux/ksu_compat_54.h>\n", "", 1)
+              stripped = c_content.replace("#include <linux/ksu_compat_54.h>\n", "", 1)
               wrapped = (
                   '#include <linux/version.h>\n'
                   '#include <linux/ksu_compat_54.h>\n'
                   '/* KSU_54_STUB_MARKER */\n'
+                  '/* Auto-stub for kernel 5.4 */\n'
                   '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n'
                   + stripped +
-                  '\n#else\n' + stubbed + '\n#endif\n'
+                  '\n#else\n'
+                  '/* Stubs for kernel 5.4 */\n'
+                  + stub_text +
+                  '\n#endif\n'
               )
-              open(fpath, "w").write(wrapped)
-              return count
+              open(c_path, "w").write(wrapped)
+              return len(stubs)
 
           done = {
               "compat_included": 0, "put_task_struct_hdr": 0,
@@ -677,16 +686,20 @@ jobs:
               "selinux_stubbed": 0, "rename_calls": 0,
           }
 
-          # Stub SELinux SIEMPRE en 5.4 (independiente de SUSFS)
+          # ============================================================
+          # Stub SELinux con header-first + regex fallback
+          # ============================================================
           sd = os.path.join(root, "selinux")
           if os.path.isdir(sd):
-              for fn in ("sepolicy.c", "rules.c"):
-                  fp = os.path.join(sd, fn)
-                  if os.path.exists(fp):
-                      n = stub_all_functions(fp)
-                      if n:
-                          done["selinux_stubbed"] += 1
-                          print(f"   stubbed {fn}: {n} funcs")
+              for cname in ("sepolicy.c", "rules.c"):
+                  cpath = os.path.join(sd, cname)
+                  if not os.path.exists(cpath):
+                      continue
+                  hpath = cpath[:-2] + ".h"
+                  n = stub_selinux_file(hpath, cpath)
+                  if n:
+                      done["selinux_stubbed"] += 1
+                      print(f"   stubbed {cname}: {n} functions (header={os.path.exists(hpath)})")
           else:
               print("   no hay dir selinux/ en FinaSU")
 
