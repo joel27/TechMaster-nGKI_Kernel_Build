@@ -120,7 +120,8 @@ jobs:
             fi
           done
 
-          HOOK_CNT=$(grep -cE "susfs_handle_|susfs_set_|susfs_is_" fs/exec.c fs/namei.c fs/open.c fs/stat.c 2>/dev/null | awk -F: '{s+=$2} END {print s+0}')
+          # FIX 1: pipefail-safe (subshell wrap)
+          HOOK_CNT=$( { grep -cE "susfs_handle_|susfs_set_|susfs_is_" fs/exec.c fs/namei.c fs/open.c fs/stat.c 2>/dev/null || true; } | awk -F: '{s+=$2} END {print s+0}' )
           echo "  hooks susfs_* en fs/: $HOOK_CNT"
           [ "$HOOK_CNT" -gt 0 ] && BUILTIN=1
 
@@ -277,7 +278,9 @@ jobs:
           done
           echo "Total hooks aplicados: $APPLIED"
 
-          CNT=$(grep -cE "ksu_handle_" fs/exec.c 2>/dev/null || echo 0)
+          # FIX 2: pipefail-safe (|| true en vez de || echo 0)
+          CNT=$(grep -cE "ksu_handle_" fs/exec.c 2>/dev/null || true)
+          CNT=${CNT:-0}
           echo "ksu_handle_* en fs/exec.c: $CNT"
           if [ "$CNT" -eq 0 ] && [ "$APPLIED" -eq 0 ]; then
             echo "::warning::Sin hooks en fs/exec.c. KSU será módulo muerto."
@@ -291,17 +294,21 @@ jobs:
           if [ "$SUSFS_BUILTIN" = "1" ]; then
             echo "✅ SUSFS kernel-side ya en el kernel ($SUSFS_H / $SUSFS_C)"
 
-            KSU_SUSFS_FILES=$(grep -rl "susfs_enabled" drivers/kernelsu 2>/dev/null | head -3 | wc -l)
-            echo "FinaSU files con susfs_enabled: $KSU_SUSFS_FILES"
+            # FIX 3: pipefail-safe + patrón más amplio + -I (skip binarios)
+            KSU_SUSFS_FILES=$(grep -rlI "susfs" drivers/kernelsu 2>/dev/null | wc -l || true)
+            KSU_SUSFS_FILES=${KSU_SUSFS_FILES:-0}
+            echo "FinaSU files con 'susfs': $KSU_SUSFS_FILES"
 
             if [ "$KSU_SUSFS_FILES" -gt 0 ]; then
-              echo "  FinaSU ya tiene integración SUSFS"
+              echo "  FinaSU ya referencia susfs"
             else
               echo "=== Buscando patch KSU-side de SUSFS ==="
               PATCH_FOUND=""
               if [ -d /tmp/nongki ]; then
-                PATCH_FOUND=$(find /tmp/nongki -name "*10_enable_susfs*.patch" 2>/dev/null | head -1)
-                [ -z "$PATCH_FOUND" ] && PATCH_FOUND=$(find /tmp/nongki -name "*susfs*ksu*.patch" 2>/dev/null | head -1)
+                PATCH_FOUND=$(find /tmp/nongki -name "*10_enable_susfs*.patch" 2>/dev/null | head -1 || true)
+                if [ -z "$PATCH_FOUND" ]; then
+                  PATCH_FOUND=$(find /tmp/nongki -name "*susfs*ksu*.patch" 2>/dev/null | head -1 || true)
+                fi
               fi
               if [ -z "$PATCH_FOUND" ]; then
                 rm -rf /tmp/susfs
@@ -312,8 +319,10 @@ jobs:
                   git clone --depth=1 "$SUSFS_REPO" /tmp/susfs 2>/dev/null || true
                 fi
                 if [ -d /tmp/susfs ]; then
-                  PATCH_FOUND=$(find /tmp/susfs -name "*10_enable_susfs_for_ksu*.patch" 2>/dev/null | head -1)
-                  [ -z "$PATCH_FOUND" ] && PATCH_FOUND=$(find /tmp/susfs -name "*enable_susfs_for_ksu*.patch" 2>/dev/null | head -1)
+                  PATCH_FOUND=$(find /tmp/susfs -name "*10_enable_susfs_for_ksu*.patch" 2>/dev/null | head -1 || true)
+                  if [ -z "$PATCH_FOUND" ]; then
+                    PATCH_FOUND=$(find /tmp/susfs -name "*enable_susfs_for_ksu*.patch" 2>/dev/null | head -1 || true)
+                  fi
                 fi
               fi
 
@@ -874,8 +883,11 @@ jobs:
           susfs_total=0
           for f in fs/exec.c fs/open.c fs/stat.c fs/read_write.c fs/namei.c security/security.c; do
             [ -f "$f" ] || continue
-            k=$(grep -cE "ksu_handle_" "$f" 2>/dev/null || echo 0)
-            s=$(grep -cE "susfs_" "$f" 2>/dev/null || echo 0)
+            # FIX 4: pipefail-safe
+            k=$(grep -cE "ksu_handle_" "$f" 2>/dev/null || true)
+            s=$(grep -cE "susfs_" "$f" 2>/dev/null || true)
+            k=${k:-0}
+            s=${s:-0}
             echo "  $f: ksu=$k susfs=$s"
             ksu_total=$((ksu_total + k))
             susfs_total=$((susfs_total + s))
@@ -924,12 +936,15 @@ jobs:
             echo "::warning::vmlinux no encontrado"
             exit 0
           fi
-          KSU_SYMS=$(nm out/vmlinux 2>/dev/null | grep -cE " [tT] ksu_handle_" || echo 0)
-          SUSFS_SYMS=$(nm out/vmlinux 2>/dev/null | grep -ciE " [tT] susfs_" || echo 0)
-          EXECVEAT=$(nm out/vmlinux 2>/dev/null | grep "ksu_handle_execveat" | head -1 || echo "NOT FOUND")
+          # FIX 5: pipefail-safe
+          KSU_SYMS=$(nm out/vmlinux 2>/dev/null | grep -cE " [tT] ksu_handle_" || true)
+          SUSFS_SYMS=$(nm out/vmlinux 2>/dev/null | grep -ciE " [tT] susfs_" || true)
+          KSU_SYMS=${KSU_SYMS:-0}
+          SUSFS_SYMS=${SUSFS_SYMS:-0}
+          EXECVEAT=$(nm out/vmlinux 2>/dev/null | grep "ksu_handle_execveat" | head -1 || true)
           echo "ksu_handle_* symbols: $KSU_SYMS"
           echo "susfs_* symbols:      $SUSFS_SYMS"
-          echo "ksu_handle_execveat:  $EXECVEAT"
+          echo "ksu_handle_execveat:  ${EXECVEAT:-NOT FOUND}"
 
           {
             echo "### Símbolos en vmlinux"
