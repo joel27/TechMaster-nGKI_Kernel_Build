@@ -136,6 +136,7 @@ jobs:
               "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
               "copy_from_kernel_nofault": "probe_kernel_read",
               "copy_to_kernel_nofault": "probe_kernel_write",
+              "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
           }
 
           SHIM_MOUNT = (
@@ -161,14 +162,12 @@ jobs:
           )
 
           def inject_anon_shim(text: str) -> str:
-              # Elimina cualquier definición previa mal ubicada para evitar duplicados
               text = re.sub(
                   r"static inline int ksu_security_inode_init_security_anon_54\b.*?\n\}\n",
                   "",
                   text,
                   flags=re.S,
               )
-              # Inserta justo antes de la primera función que lo invoque (fuera de la propia firma)
               call_match = re.search(r"^[ \t]*[^\n]*\bksu_security_inode_init_security_anon_54\s*\(", text, flags=re.M)
               fn_starts = [m.start() for m in re.finditer(r"^[a-zA-Z_][a-zA-Z0-9_ *\t]+\([^{;]*\)\s*\{", text, flags=re.M)]
               if call_match:
@@ -183,7 +182,7 @@ jobs:
                   return text[:pos] + "\n" + SHIM_ANON + "\n" + text[pos:]
               return SHIM_ANON + "\n" + text
 
-          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0}
+          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0}
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -193,10 +192,24 @@ jobs:
                   p = os.path.join(dp, f)
                   s = o = open(p, errors="replace").read()
                   for old, new in RENAME.items():
-                      s = re.sub(r"\b%s\b" % old, new, s)
+                      s, cnt = re.subn(r"\b%s\b" % old, new, s)
+                      if old == "SECCOMP_ARCH_NATIVE_NR":
+                          done["seccomp_nr"] += cnt
                   s, n = re.subn(r"#include <linux/pgtable\.h>", "#include <asm/pgtable.h>", s)
                   done["pgtable"] += n
                   s = re.sub(r"#include <linux/minmax\.h>\n", "", s)
+                  if (
+                      f == "seccomp_cache.c"
+                      and "NR_syscalls" in s
+                      and "#include <asm/unistd.h>" not in s
+                      and "#include <linux/unistd.h>" not in s
+                  ):
+                      matches = list(re.finditer(r"^#include[^\n]*\n", s, flags=re.M))
+                      if matches:
+                          pos = matches[-1].end()
+                          s = s[:pos] + "#include <asm/unistd.h>\n" + s[pos:]
+                      else:
+                          s = "#include <asm/unistd.h>\n" + s
                   if f == "su_mount_ns.c":
                       s, n = re.subn(
                           r"path_mount\(NULL, &root_path, NULL, MS_PRIVATE \| MS_REC, NULL\)",
