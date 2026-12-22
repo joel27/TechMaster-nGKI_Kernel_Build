@@ -135,6 +135,27 @@ jobs:
           fi
           grep -rl 'linux/pgtable\.h' FinaSU KernelSU drivers/kernelsu 2>/dev/null | xargs -r sed -i 's|#include <linux/pgtable\.h>|#include <asm/pgtable.h>|g' || true
 
+      - name: 🛠️ Shim strncpy_from_user_nofault para FinaSU en 5.4
+        id: uaccess_shim
+        shell: bash
+        run: |
+          set -euo pipefail
+          K="$GITHUB_WORKSPACE/device_kernel"
+          cd "$K"
+          if grep -rq 'strncpy_from_unsafe_user' include/ arch/arm64/include/ 2>/dev/null; then
+            map_fn="strncpy_from_unsafe_user"
+          else
+            map_fn="strncpy_from_user"
+          fi
+          echo "Mapeando strncpy_from_user_nofault -> ${map_fn}"
+          for root in drivers/kernelsu FinaSU KernelSU; do
+            [ -e "$root" ] || continue
+            find -L "$root" -type f \( -name '*.c' -o -name '*.h' \) -print0 | \
+              xargs -0 grep -l 'strncpy_from_user_nofault' 2>/dev/null | \
+              xargs -r sed -i "s/\bstrncpy_from_user_nofault\b/${map_fn}/g" || true
+          done
+          grep -rn 'strncpy_from_user_nofault' drivers/kernelsu FinaSU 2>/dev/null && exit 1 || true
+
       - name: 🪝 Patch Kernel of SUSFS
         id: susfs
         uses: ./.github/workflows/patch-susfs
@@ -265,6 +286,7 @@ jobs:
           O_ENV: ${{ steps.env.outcome }}
           O_READY: ${{ steps.ready.outcome }}
           O_PGTABLE_SHIM: ${{ steps.pgtable_shim.outcome }}
+          O_UACCESS_SHIM: ${{ steps.uaccess_shim.outcome }}
           O_SUSFS: ${{ steps.susfs.outcome }}
           O_NOKPROBE: ${{ steps.nokprobe.outcome }}
           O_EXTRA: ${{ steps.extra.outcome }}
