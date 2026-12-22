@@ -138,7 +138,73 @@ jobs:
       - name: ⚙️ Get necessary tools
         id: ready
         uses: ./.github/workflows/build-ready
+        
+      - name: 🛠️ Compatibilidad SukiSU con 5.4
+        id: sukisu_54
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          python3 - <<'PY'
+          import os, re, sys
 
+          root = next(
+              (os.path.realpath(d) for d in ("drivers/kernelsu", "SukiSU/kernel", "KernelSU/kernel") if os.path.isdir(d)),
+              None,
+          )
+          if not root:
+              print("::error::no encuentro el código de SukiSU")
+              sys.exit(1)
+
+          RENAME = {
+              "strncpy_from_user_nofault": "strncpy_from_unsafe_user",
+              "copy_from_kernel_nofault": "probe_kernel_read",
+              "copy_to_kernel_nofault": "probe_kernel_write",
+          }
+
+          SHIM = (
+              '#include <linux/uaccess.h>\n'
+              'static int ksu_make_root_private_54(void)\n'
+              '{\n'
+              '    mm_segment_t old_fs = get_fs();\n'
+              '    long ret;\n'
+              '    set_fs(KERNEL_DS);\n'
+              '    ret = do_mount(NULL, (const char __user *)"/", NULL, MS_PRIVATE | MS_REC, NULL);\n'
+              '    set_fs(old_fs);\n'
+              '    return ret;\n'
+              '}\n'
+          )
+
+          done = {"pgtable": 0, "path_mount": 0}
+          for dp, _, files in os.walk(root):
+              if "riscv64" in dp:
+                  continue
+              for f in files:
+                  if not f.endswith((".c", ".h")):
+                      continue
+                  p = os.path.join(dp, f)
+                  s = o = open(p, errors="replace").read()
+                  for old, new in RENAME.items():
+                      s = re.sub(r"\b%s\b" % old, new, s)
+                  s, n = re.subn(r"#include <linux/pgtable\.h>", "#include <asm/pgtable.h>", s)
+                  done["pgtable"] += n
+                  s = re.sub(r"#include <linux/minmax\.h>\n", "", s)
+                  if f == "su_mount_ns.c":
+                      s, n = re.subn(
+                          r"path_mount\(NULL, &root_path, NULL, MS_PRIVATE \| MS_REC, NULL\)",
+                          "ksu_make_root_private_54()",
+                          s,
+                      )
+                      done["path_mount"] += n
+                      if n:
+                          s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM, 1)
+                  if s != o:
+                      open(p, "w").write(s)
+
+          print(done)
+          if not all(done.values()):
+              print("::warning::revisa: algún parche no coincidió")
+          PY
       - name: 🪝 Patch Kernel of SUSFS
         id: susfs
         uses: ./.github/workflows/patch-susfs
