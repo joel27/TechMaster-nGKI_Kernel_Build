@@ -209,7 +209,15 @@ jobs:
                   return text[:pos] + "\n" + SHIM_ANON + "\n" + text[pos:]
               return SHIM_ANON + "\n" + text
 
-          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0, "fsnotify": 0}
+          done = {
+              "pgtable": 0,
+              "path_mount": 0,
+              "anon_sec": 0,
+              "seccomp_nr": 0,
+              "fsnotify": 0,
+              "put_task_struct_header": 0,
+          }
+
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -275,6 +283,19 @@ jobs:
                               count=1,
                           )
                           done["fsnotify"] += 1
+                  if f == "dynamic_manager.c":
+                      if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s and "#include <linux/sched.h>" not in s:
+                          if os.path.exists(os.path.join(dp, "../../include/linux/sched/task.h")):
+                              include_line = "#include <linux/sched/task.h>\n"
+                          else:
+                              include_line = "#include <linux/sched.h>\n"
+                          matches = list(re.finditer(r"^#include[^\n]*\n", s, flags=re.M))
+                          if matches:
+                              pos = matches[-1].end()
+                              s = s[:pos] + include_line + s[pos:]
+                          else:
+                              s = include_line + s
+                          done["put_task_struct_header"] += 1
                   if s != o:
                       open(p, "w").write(s)
 
@@ -466,19 +487,4 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 📤 Subir informe de compilación
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: Star-Kernel-FinaSU-Report-${{ github.run_number }}
-          path: build-report.txt
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: 📝 Upload Build Log Artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: Kernel-Compilation-Full-Log
-          path: device_kernel/build_full.log
-          if-no-files-found: ignore
+      - name: 📤 Subir informe de comp
