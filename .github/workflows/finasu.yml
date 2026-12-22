@@ -220,6 +220,34 @@ jobs:
               print(f"::error::compat header no encontrado: {compat_hdr}")
               sys.exit(1)
 
+          # Quitar del header los shims que este kernel ya trae (backports)
+          kernel_src = []
+          for base in ("include", "arch/arm64/include"):
+              for dp, _, files in os.walk(os.path.join(KERNEL_ROOT, base)):
+                  for fn in files:
+                      p = os.path.join(dp, fn)
+                      if fn.endswith(".h") and p != compat_hdr:
+                          kernel_src.append(open(p, errors="replace").read())
+          kernel_src = "\n".join(kernel_src)
+
+          def kernel_has(name):
+              n = re.escape(name)
+              pat = r"\b%s\s*\(|^[ \t]*#[ \t]*define[ \t]+%s\b|^[ \t]*%s\b[ \t]*(?:[,=]|$)" % (n, n, n)
+              return re.search(pat, kernel_src, flags=re.M) is not None
+
+          def drop_if_present(m):
+              if kernel_has(m.group(1)):
+                  print(f"   el kernel ya tiene {m.group(1)}: shim omitido")
+                  return ""
+              return m.group(0)
+
+          with open(compat_hdr) as fh:
+              hdr = fh.read()
+          hdr = re.sub(r"^#ifndef (?!__KSU)(\w+)\n#define \1\b.*\n#endif\n", drop_if_present, hdr, flags=re.M)
+          with open(compat_hdr, "w") as fh:
+              fh.write(hdr)
+
+
           def inject_after_includes(text, block):
               first = block.strip().splitlines()[0].strip()
               if first and first in text:
@@ -357,6 +385,8 @@ jobs:
                   done["minmax_removed"] += n
 
                   for old, new in RENAME.items():
+                      if kernel_has(old):
+                          continue
                       s, cnt = re.subn(r"\b%s\b" % old, new, s)
                       done["rename_calls"] += cnt
 
