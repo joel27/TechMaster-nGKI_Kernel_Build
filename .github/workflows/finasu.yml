@@ -187,13 +187,23 @@ jobs:
           #define SECCOMP_ARCH_NATIVE_NR NR_syscalls
           #endif
 
+          /* Opaque SELinux policy for 5.4 (real def is 5.10+) */
+          #ifndef __KSU_SELINUX_POLICY_OPAQUE_54
+          #define __KSU_SELINUX_POLICY_OPAQUE_54
+          #ifndef STRUCT_SELINUX_POLICY_DEFINED
+          #define STRUCT_SELINUX_POLICY_DEFINED
+          struct selinux_policy {
+              void *__ksu_dummy_54;
+          };
+          #endif
+          #endif
+
           #endif /* LINUX_VERSION_CODE < 5.11 */
 
           #endif /* __KSU_COMPAT_54_H */
           COMPAT_EOF
           [[ -s "$HDR" ]] || { echo "::error::compat header vacio"; exit 1; }
           echo "✅ Compat header: $HDR ($(wc -l < "$HDR") líneas)"
-          head -n 3 "$HDR"
 
       - name: 🛠️ Compatibilidad FinaSU con 5.4
         id: finasu_54
@@ -220,14 +230,21 @@ jobs:
               print(f"::error::compat header no encontrado: {compat_hdr}")
               sys.exit(1)
 
-          # Quitar del header los shims que este kernel ya trae (backports)
+          # Pre-scan del kernel para saber qué símbolos ya tiene
           kernel_src = []
           for base in ("include", "arch/arm64/include"):
-              for dp, _, files in os.walk(os.path.join(KERNEL_ROOT, base)):
+              bd = os.path.join(KERNEL_ROOT, base)
+              if not os.path.isdir(bd):
+                  continue
+              for dp, _, files in os.walk(bd):
                   for fn in files:
-                      p = os.path.join(dp, fn)
-                      if fn.endswith(".h") and p != compat_hdr:
-                          kernel_src.append(open(p, errors="replace").read())
+                      if fn.endswith(".h"):
+                          p = os.path.join(dp, fn)
+                          if p != compat_hdr:
+                              try:
+                                  kernel_src.append(open(p, errors="replace").read())
+                              except Exception:
+                                  pass
           kernel_src = "\n".join(kernel_src)
 
           def kernel_has(name):
@@ -235,19 +252,51 @@ jobs:
               pat = r"\b%s\s*\(|^[ \t]*#[ \t]*define[ \t]+%s\b|^[ \t]*%s\b[ \t]*(?:[,=]|$)" % (n, n, n)
               return re.search(pat, kernel_src, flags=re.M) is not None
 
-          def drop_if_present(m):
-              if kernel_has(m.group(1)):
-                  print(f"   el kernel ya tiene {m.group(1)}: shim omitido")
-                  return ""
-              return m.group(0)
+          # Auto-recorte del header compat: quitar shims que el kernel ya tiene
+          def prune_header():
+              with open(compat_hdr) as fh:
+                  hdr = fh.read()
+              # Quitar cada bloque #ifndef X ... #endif si el kernel ya tiene X
+              lines = hdr.split("\n")
+              out = []
+              i = 0
+              skip_map = {}
+              while i < len(lines):
+                  m = re.match(r"^#ifndef (?!__KSU)(\w+)\s*$", lines[i])
+                  if m and m.group(1) not in ("mmap_read_lock","mmap_write_lock","mmap_read_unlock","mmap_write_unlock",
+                                              "TWA_RESUME","TWA_SIGNAL","TWA_NONE","__is_constexpr",
+                                              "tasklet_setup","from_tasklet","strncpy_from_user_nofault",
+                                              "copy_from_kernel_nofault","copy_to_kernel_nofault",
+                                              "SECCOMP_ARCH_NATIVE_NR"):
+                      pass
+                  if m:
+                      sym = m.group(1)
+                      if kernel_has(sym):
+                          # skip this block
+                          depth = 0
+                          j = i
+                          while j < len(lines):
+                              if lines[j].startswith("#if"):
+                                  depth += 1
+                              elif lines[j].startswith("#endif"):
+                                  depth -= 1
+                                  if depth == 0:
+                                      j += 1
+                                      break
+                              j += 1
+                          print(f"   kernel ya tiene {sym}: shim omitido")
+                          i = j
+                          continue
+                  out.append(lines[i])
+                  i += 1
+              with open(compat_hdr, "w") as fh:
+                  fh.write("\n".join(out))
 
-          with open(compat_hdr) as fh:
-              hdr = fh.read()
-          hdr = re.sub(r"^#ifndef (?!__KSU)(\w+)\n#define \1\b.*\n#endif\n", drop_if_present, hdr, flags=re.M)
-          with open(compat_hdr, "w") as fh:
-              fh.write(hdr)
+          prune_header()
 
-
+          # ============================================================
+          # Helpers de inyección
+          # ============================================================
           def inject_after_includes(text, block):
               first = block.strip().splitlines()[0].strip()
               if first and first in text:
@@ -289,6 +338,9 @@ jobs:
               lines.insert(insert_pos, block.rstrip("\n"))
               return "\n".join(lines)
 
+          # ============================================================
+          # Shims específicos
+          # ============================================================
           SHIM_MOUNT = (
               '/* ksu_mount_shim_54 */\n'
               '#include <linux/uaccess.h>\n'
@@ -345,24 +397,110 @@ jobs:
               "SECCOMP_ARCH_NATIVE_NR": "NR_syscalls",
           }
 
+          # ============================================================
+          # Stub generator (para sepolicy.c, rules.c)
+          # ============================================================
+          def stub_function_body(sig):
+              before = sig.split("(")[0].strip()
+              if "*" in before:
+                  return " { return NULL; }"
+              tokens = before.split()
+              while tokens and tokens[-1].startswith("__"):
+                  tokens.pop()
+              if len(tokens) >= 2 and tokens[-2] == "void":
+                  return " { }"
+              return " { return 0; }"
+
+          def stub_all_functions_in_file(fpath):
+              content = open(fpath, errors="replace").read()
+              if "KSU_54_STUB_MARKER" in content:
+                  return 0
+              out = []
+              i = 0
+              count = 0
+              while i < len(content):
+                  m = re.search(
+                      r'(?:^|\n)([ \t]*(?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
+                      r'[a-zA-Z_][\w\s\*]*?\s+\w+\s*\([^;{]*?\)\s*)\{',
+                      content[i:],
+                      re.M
+                  )
+                  if not m:
+                      out.append(content[i:])
+                      break
+                  sig_start = i + m.start()
+                  brace_pos = i + m.end() - 1
+                  sig = content[sig_start:brace_pos].strip()
+                  out.append(content[i:sig_start])
+                  stub_body = stub_function_body(sig)
+                  out.append(sig + stub_body)
+                  depth = 1
+                  j = brace_pos + 1
+                  while j < len(content) and depth > 0:
+                      c = content[j]
+                      if c == '{':
+                          depth += 1
+                      elif c == '}':
+                          depth -= 1
+                      j += 1
+                  count += 1
+                  i = j
+              stubbed = "".join(out)
+              if count == 0:
+                  return 0
+              stripped = content.replace("#include <linux/ksu_compat_54.h>\n", "", 1)
+              wrapped = (
+                  '#include <linux/version.h>\n'
+                  '#include <linux/ksu_compat_54.h>\n'
+                  '/* KSU_54_STUB_MARKER - auto-stub for kernel 5.4 */\n'
+                  '/* SELinux policy manipulation needs 5.10+ policydb layout */\n'
+                  '\n'
+                  '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n'
+                  + stripped +
+                  '\n#else\n'
+                  + stubbed +
+                  '\n#endif\n'
+              )
+              open(fpath, "w").write(wrapped)
+              return count
+
+          # ============================================================
+          # Walk principal
+          # ============================================================
           sec_h = os.path.join(KERNEL_ROOT, "include/linux/seccomp.h")
           has_filter_count = os.path.exists(sec_h) and "filter_count" in open(sec_h, errors="replace").read()
+          has_mmap_lock_hdr = os.path.exists(os.path.join(KERNEL_ROOT, "include/linux/mmap_lock.h"))
 
           done = {
-              "filter_count": 0,
-              "user_nofault": 0,
               "compat_included": 0,
               "put_task_struct_hdr": 0,
+              "mmap_lock_include": 0,
               "pgtable": 0,
               "minmax_removed": 0,
               "path_mount": 0,
               "anon_sec": 0,
               "seccomp_nr": 0,
+              "seccomp_filter_count": 0,
               "fsnotify": 0,
               "do_faccessat": 0,
+              "user_nofault": 0,
+              "selinux_stubbed": 0,
               "rename_calls": 0,
           }
 
+          # --- Stub sepolicy.c y rules.c primero (para 5.4) ---
+          selinux_dir = os.path.join(root, "selinux")
+          if os.path.isdir(selinux_dir):
+              for fname in ("sepolicy.c", "rules.c"):
+                  fpath = os.path.join(selinux_dir, fname)
+                  if not os.path.exists(fpath):
+                      continue
+                  n = stub_all_functions_in_file(fpath)
+                  if n:
+                      done["selinux_stubbed"] += 1
+                      print(f"   stubbed {fname}: {n} funciones")
+
+          # --- Walk principal ---
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -370,14 +508,23 @@ jobs:
                   if not fn.endswith((".c", ".h")):
                       continue
                   p = os.path.join(dp, fn)
+                  # Skip already-wrapped selinux files
                   try:
-                      s = orig = open(p, errors="replace").read()
+                      s0 = open(p, errors="replace").read()
+                      if "KSU_54_STUB_MARKER" in s0:
+                          continue
+                      s = orig = s0
                   except Exception:
                       continue
 
                   if "#include" in s and "#include <linux/ksu_compat_54.h>" not in s:
                       s = prepend_after_header_comment(s, "#include <linux/ksu_compat_54.h>")
                       done["compat_included"] += 1
+
+                  if has_mmap_lock_hdr and "#include <linux/mmap_lock.h>" not in s:
+                      if any(tok in s for tok in ("mmap_read_lock(", "mmap_write_lock(", "mmap_read_unlock(", "mmap_write_unlock(")):
+                          s = inject_after_includes(s, "#include <linux/mmap_lock.h>\n")
+                          done["mmap_lock_include"] += 1
 
                   if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s:
                       s = inject_after_includes(s, "#include <linux/sched/task.h>\n")
@@ -389,37 +536,35 @@ jobs:
                   s, n = re.subn(r"#include <linux/minmax\.h>[^\n]*\n", "", s)
                   done["minmax_removed"] += n
 
-                  # seccomp.filter_count (5.9+) no existe en 5.4
                   if not has_filter_count:
                       s, n = re.subn(r"atomic_set\(\s*&[\w.>-]*seccomp\.filter_count\s*,[^;]*\);", "do { } while (0);", s)
-                      done["filter_count"] += n
+                      done["seccomp_filter_count"] += n
 
-                  # copy_{from,to}_user_nofault (5.8+)
-                  used = []
+                  # user_nofault
                   for way, dst, src, ptr in (("from", "void *dst", "const void __user *src", "src"),
                                              ("to", "void __user *dst", "const void *src", "dst")):
                       name = f"copy_{way}_user_nofault"
                       if kernel_has(name):
                           continue
-                      s, n = re.subn(r"\b%s\b" % name, f"ksu_{name}_54", s)
-                      if n:
-                          done["user_nofault"] += n
-                          used.append(
-                              f"static inline long ksu_{name}_54({dst}, {src}, size_t size)\n"
-                              "{\n"
-                              "    long ret = -EFAULT;\n"
-                              "    mm_segment_t old_fs = get_fs();\n"
-                              "    set_fs(USER_DS);\n"
-                              "    pagefault_disable();\n"
-                              f"    if (access_ok({ptr}, size))\n"
-                              f"        ret = __copy_{way}_user_inatomic(dst, src, size);\n"
-                              "    pagefault_enable();\n"
-                              "    set_fs(old_fs);\n"
-                              "    return ret ? -EFAULT : 0;\n"
-                              "}\n"
-                          )
-                  if used:
-                      s = inject_after_includes(s, "/* ksu_user_nofault_54 */\n#include <linux/uaccess.h>\n" + "".join(used))
+                      new_name = f"ksu_{name}_54"
+                      if new_name not in s:
+                          continue
+                      shim = (
+                          f"static inline long {new_name}({dst}, {src}, size_t size)\n"
+                          "{\n"
+                          "    long ret = -EFAULT;\n"
+                          "    mm_segment_t old_fs = get_fs();\n"
+                          "    set_fs(USER_DS);\n"
+                          "    pagefault_disable();\n"
+                          f"    if (access_ok({ptr}, size))\n"
+                          f"        ret = __copy_{way}_user_inatomic(dst, src, size);\n"
+                          "    pagefault_enable();\n"
+                          "    set_fs(old_fs);\n"
+                          "    return ret ? -EFAULT : 0;\n"
+                          "}\n"
+                      )
+                      s = inject_after_includes(s, "/* ksu_user_nofault_54 */\n#include <linux/uaccess.h>\n" + shim)
+                      done["user_nofault"] += 1
 
                   for old, new in RENAME.items():
                       if kernel_has(old):
@@ -494,7 +639,7 @@ jobs:
 
           print("Resultados:")
           for k, v in done.items():
-              print(f"   {k:22s} = {v}")
+              print(f"   {k:24s} = {v}")
           print("FinaSU 5.4 compatibility pass completado")
           PY
 
@@ -558,6 +703,8 @@ jobs:
           find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
           echo "--- Compat header ---"
           ls -l "$K/include/linux/ksu_compat_54.h" 2>/dev/null || echo "NO generado"
+          echo "--- SELinux stubs ---"
+          grep -l "KSU_54_STUB_MARKER" "$K"/drivers/kernelsu/selinux/*.c 2>/dev/null || echo "no stubs"
 
       - name: 🚀 Build Process
         id: build
