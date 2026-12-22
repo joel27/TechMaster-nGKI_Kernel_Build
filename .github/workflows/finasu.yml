@@ -1,364 +1,315 @@
-name: "Build 5.4 Non-GKI Kernel (FinaSU)"
+name: Xiaomi 11U — FinaSU
 
 on:
+  workflow_call:
   workflow_dispatch:
-    inputs:
-      kernel_ref:
-        description: "Rama, tag o commit del kernel 5.4 non-GKI"
-        required: true
-        default: "dynamic-v2"
-        type: string
-      defconfig:
-        description: "Defconfig dentro de arch/arm64/configs"
-        required: true
-        default: "vendor/star_defconfig"
-        type: string
-      merge_qgki:
-        description: "Mezclar star_QGKI.config y xiaomi_QGKI.config"
-        required: false
-        default: "false"
-        type: choice
-        options: ["false", "true"]
-      finasu_ref:
-        description: "Rama, tag o SHA de LyraVoid/FinaSU (por defecto master)"
-        required: true
-        default: "master"
-        type: string
-      hook_mode:
-        description: "Modo de hook (manual para exigir hooks; bypass para relajar checks en manual_hook_check.mk)"
-        required: false
-        default: "manual"
-        type: choice
-        options: ["manual", "bypass"]
-      nomount_enable:
-        description: "Integrar NoMount (con reversión si falla)"
-        required: false
-        default: "true"
-        type: choice
-        options: ["true", "false"]
-      nomount_ref:
-        description: "Tag, rama o commit de NoMount (vacío = por defecto)"
-        required: false
-        default: ""
-        type: string
-      publish_release:
-        description: "Subir ZIP a GitHub Release"
-        required: false
-        default: "false"
-        type: choice
-        options: ["false", "true"]
 
 env:
-  DEVICE_CODENAME: star
-  KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
-  FINASU_REPO: https://github.com/LyraVoid/FinaSU.git
-  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz
-  NOMOUNT_SETUP_URL: https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh
-  MERGE_CONFIG_FILES: "vendor/star_QGKI.config,vendor/xiaomi_QGKI.config"
-  KERNEL_DIR: ${{ github.workspace }}/kernel
-  CLANG_DIR: ${{ github.workspace }}/toolchains/clang
-  CCACHE_DIR: ${{ github.workspace }}/.ccache
-  LOG_DIR: ${{ github.workspace }}/logs
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DEVICE_NAME : "xiaomi_11U"
+  DEVICE_CODENAME : "star"
 
-concurrency:
-  group: finasu-54-${{ github.ref }}
-  cancel-in-progress: false
+  CUSTOM_CMDS : "CLANG_TRIPLE=aarch64-linux-gnu-"
+  EXTRA_CMDS : 'LD=ld.lld LLVM=1 LLVM_IAS=1 EXTRA_CFLAGS="-Wno-unused-function -Wno-frame-larger-than"'
+
+  KERNEL_SOURCE : "https://github.com/joel27/android_kernel_xiaomi_sm8350-miui.git"
+  KERNEL_BRANCH : "Hyper-F17"
+
+  CLANG_SOURCE: "https://github.com/ZyCromerZ/Clang/releases/download/16.0.6-20260807-release/Clang-16.0.6-20260807.tar.gz"
+  CLANG_BRANCH : ""
+
+  GCC_GNU : false
+  GCC_64_SOURCE : "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9.git"
+  GCC_64_BRANCH : "android12L-release"
+  GCC_32_SOURCE : "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9.git"
+  GCC_32_BRANCH : "android12L-release"
+
+  DEFCONFIG_SOURCE: ""
+  DEFCONFIG_NAME : "vendor/star1_defconfig"
+  DEFCONFIG_ORIGIN_IMAGE: ""
+  DEFCONFIG_FROM_BOOT: false
+
+  KERNELSU_SOURCE : "https://github.com/LyraVoid/FinaSU.git"
+  KERNELSU_BRANCH : "master"
+
+  KERNELSU_AUTO_GET : "true"
+  KERNELSU_AUTO_FORK : "finasu"
+
+  SUSFS_ENABLE : true
+  SUSFS_FIXED : true
+
+  NOMOUNT_ENABLE: "true"
+  FGETPRIORITY_ENABLE: "true"
+  VPNHIDE_ENABLE: "false"
+
+  AK3_SOURCE : "https://github.com/osm0sis/AnyKernel3.git"
+  AK3_BRANCH : "master"
+
+  BOOT_SOURCE : ""
+  NEED_DTBO : false
+  NEED_SAFE_DTBO : false
+  ROM_TEXT : "Kernel-FinaSU"
+
+  PYTHON_VERSION: "3"
+  PACK_METHOD: "AnyKernel3"
+  PACK_KMODULES: "false"
+
+  KERNELSU_METHOD: "shell"
+  KERNELSU_SUS_PATCH: "false"
+
+  PATCHES_SOURCE: "joel27/NonGKI_Kernel_Patches"
+  PATCHES_BRANCH: "mi_kernel"
+
+  SUSFS_FOLDER_FIXED: "mi11_evox_a16"
+  SUSFS_PATCH_FIXED: "susfs_fixed"
+
+  REKERNEL_ENABLE: "false"
+  DROIDSPACES_ENABLE: "false"
+  HOOK_METHOD: "syscall"
+  KERNEL_PATCH: "false"
+
+  KPM_ENABLE: "false"
+  KPM_INLINE: "false"
+  KPM_KPATCH_NEXT: "false"
+  KPM_PATCH_SOURCE: "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/refs/heads/main/kpm/patch_linux"
+
+  BASEBAND_GUARD_ENABLE: "false"
+  BASEBAND_GUARD_BOOT: "false"
+
+  GENERATE_DTB: "false"
+  GENERATE_CHIP: "qcom"
+
+  BUILD_DEBUGGER: "false"
+  SKIP_PATCH: "false"
+
+  BUILD_OTHER_CONFIG: "true"
+  MERGE_CONFIG_FILES: "vendor/star_QGKI.config,vendor/xiaomi_QGKI.config"
+
+  FREE_MORE_SPACE: "false"
 
 jobs:
-  build:
+  build-kernel:
+    name: Xiaomi11U (FinaSU)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    permissions:
-      contents: write
+    env:
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_HARDLINK: "true"
+
     steps:
-      - name: Preparar directorios y reloj
+      - name: ⏱️ Marcar hora de inicio
+        shell: bash
         run: |
-          mkdir -p "$LOG_DIR" "$CLANG_DIR" "$CCACHE_DIR"
           echo "T0=$(date +%s)" >> "$GITHUB_ENV"
           echo "START_UTC=$(date -u '+%F %T')" >> "$GITHUB_ENV"
 
-      - name: Checkout kernel 5.4
+      - name: ⏰ Checkout repository
         id: checkout
         uses: actions/checkout@v6
-        with:
-          repository: ${{ env.KERNEL_REPO }}
-          ref: ${{ inputs.kernel_ref }}
-          path: kernel
-          fetch-depth: 1
 
-      - name: Fix orden cpufreq (evita bootloop en star)
-        working-directory: kernel
+      - name: ⌛️ Compilation environment preparation
+        id: env
+        uses: ./.github/workflows/build-env
+
+      - name: ⚙️ Get necessary tools
+        id: ready
+        uses: ./.github/workflows/build-ready
+
+      - name: 🪝 Patch Kernel of SUSFS
+        id: susfs
+        uses: ./.github/workflows/patch-susfs
+
+      - name: 🔗 Patch for no-kprobe
+        id: nokprobe
+        uses: ./.github/workflows/patch-no-kprobe
+
+      - name: 🪛 Extra Kernel Options
+        id: extra
         run: |
-          python3 -c '
-          import sys
-          p = "drivers/cpufreq/qcom-cpufreq-hw.c"
-          s = open(p).read()
-          anchor = "for_each_possible_cpu(cpu)\n\t\tspin_lock_init(&qcom_cpufreq_counter[cpu].lock);\n"
-          i, j = s.find(anchor), s.find("\tof_platform_populate(pdev->dev.of_node")
-          if i == -1 or j == -1:
-              sys.exit(0)
-          block = anchor + "\n\trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);\n\tif (rc) return rc;\n\trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);\n\tif (rc) return rc;\n"
-          if s[i:j].count("cpufreq_register_driver") == 1:
-              open(p, "w").write(s[:i] + block + s[j:])
-          '
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          echo "KBUILD_BUILD_TIMESTAMP=Fri Nov 14 08:26:51 UTC 2025" >> $GITHUB_ENV
 
-      - name: Caché de Clang 16.0.6
-        id: clang_cache
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.CLANG_DIR }}
-          key: clang-16.0.6-zycromerz-u24
+      - name: 🧰 Patch Kernel of Re:Kernel
+        id: rekernel
+        uses: ./.github/workflows/patch-rekernel
 
-      - name: Instalar dependencias y descargar Clang
-        if: steps.clang_cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-            bc bison flex libssl-dev libelf-dev libncurses-dev python3 perl \
-            git curl ccache zip unzip zstd p7zip-full device-tree-compiler
-          curl -fL --retry 3 -o /tmp/clang.tar.gz "$CLANG_URL"
-          tar -xf /tmp/clang.tar.gz -C "$CLANG_DIR"
-          found=$(find "$CLANG_DIR" -maxdepth 3 -path '*/bin/clang' -print -quit)
-          test -n "$found"
-          CLANG_ROOT=$(dirname "$(dirname "$found")")
-          if [ "$CLANG_ROOT" != "$CLANG_DIR" ]; then
-            shopt -s dotglob && mv "$CLANG_ROOT"/* "$CLANG_DIR"/ && rmdir "$CLANG_ROOT"
-          fi
+      - name: 💿 Patch Kernel of Droidspaces
+        id: droid
+        uses: ./.github/workflows/patch-droidspaces
 
-      - name: Restaurar caché ccache
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-finasu-54-${{ inputs.kernel_ref }}-${{ inputs.defconfig }}
-          restore-keys: |
-            ccache-finasu-54-${{ inputs.kernel_ref }}-
-            ccache-finasu-54-
+      - name: 🔒 Patch Kernel of Baseband Guard
+        id: baseband
+        uses: ./.github/workflows/patch-baseband-guard
 
-      - name: Integrar FinaSU (rama master por defecto)
-        id: finasu
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-          rm -rf FinaSU_src KernelSU drivers/kernelsu
-          git clone --depth=1 -b "${{ inputs.finasu_ref }}" "$FINASU_REPO" FinaSU_src || {
-            git clone --depth=1 "$FINASU_REPO" FinaSU_src
-            git -C FinaSU_src fetch --depth=1 origin "${{ inputs.finasu_ref }}"
-            git -C FinaSU_src checkout --detach FETCH_HEAD
-          }
-          echo "FinaSU commit: $(git -C FinaSU_src log -1 --oneline)"
-
-          if [ -d FinaSU_src/kernel ]; then
-            ln -sfn ../FinaSU_src/kernel drivers/kernelsu
-          elif [ -f FinaSU_src/Kbuild ] || [ -f FinaSU_src/Makefile ]; then
-            ln -sfn ../FinaSU_src drivers/kernelsu
-          else
-            echo "::error::Estructura de FinaSU no reconocida"
-            exit 1
-          fi
-
-          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
-          if [ "${{ inputs.hook_mode }}" = "bypass" ] && [ -f drivers/kernelsu/Kbuild ]; then
-            echo "::warning::Modo bypass activado: comentando bloqueo de TP hooks en Kbuild"
-            sed -i 's/^\([[:space:]]*\$(error .*TP hooks.*\)$/# \1/' drivers/kernelsu/Kbuild
-          fi
-
-      - name: Shim pgtable.h para FinaSU en 5.4
-        id: pgtable_shim
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-          if [ ! -f include/linux/pgtable.h ] && [ -f arch/arm64/include/asm/pgtable.h ]; then
-            mkdir -p drivers/kernelsu/include/linux
-            cat > drivers/kernelsu/include/linux/pgtable.h <<'EOF'
-          #ifndef _KSU_SHIM_LINUX_PGTABLE_H
-          #define _KSU_SHIM_LINUX_PGTABLE_H
-          #include <asm/pgtable.h>
-          #endif
-          EOF
-            grep -q 'drivers/kernelsu/include' drivers/kernelsu/Kbuild 2>/dev/null || \
-              printf '\nccflags-y += -I$(src)/include\n' >> drivers/kernelsu/Kbuild
-          fi
-          grep -rl 'linux/pgtable\.h' FinaSU_src/kernel drivers/kernelsu 2>/dev/null | xargs -r sed -i 's|#include <linux/pgtable\.h>|#include <asm/pgtable.h>|g' || true
-
-      - name: Integrar NoMount (opcional, reversible)
+      - name: 🚫 Patch NoMount
         id: nomount
-        if: inputs.nomount_enable == 'true'
-        continue-on-error: true
-        working-directory: kernel
+        uses: ./.github/workflows/patch-nomount
+
+      - name: ⛔ Patch Kernel of fgetpriority
+        id: fgetpriority
+        uses: ./.github/workflows/patch-fgetpriority
+
+      - name: 🛜 Patch Kernel of VPNHide
+        id: vpnhide
+        uses: ./.github/workflows/patch-vpnhide
+
+      - name: 🩹 Patch Stock Config (fix mensaje HyperOS)
+        id: stock
+        uses: ./.github/workflows/patch-stock-config
+
+      - name: 🔍 Auditar FinaSU/KernelSU y hooks antes de compilar
+        id: audit_ksu
+        shell: bash
         run: |
-          git diff --binary > "$RUNNER_TEMP/pre.patch"
-          curl -fsSL --retry 3 "$NOMOUNT_SETUP_URL" -o /tmp/nm.sh
-          if [ -n "${{ inputs.nomount_ref }}" ]; then
-            sh /tmp/nm.sh "${{ inputs.nomount_ref }}"
-          else
-            sh /tmp/nm.sh
-          fi
-          test -d NoMount/kernel/src
-
-      - name: Revertir NoMount si falló
-        if: inputs.nomount_enable == 'true' && steps.nomount.outcome != 'success'
-        working-directory: kernel
-        run: |
-          git reset --hard HEAD
-          git apply --whitespace=nowarn "$RUNNER_TEMP/pre.patch" || true
-
-      - name: Configurar defconfig y KSU (sin borrar parches)
-        id: config
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-          export ARCH=arm64 LLVM=1 LLVM_IAS=1
-          export PATH="$CLANG_DIR/bin:$PATH"
-          DEF="arch/arm64/configs/${{ inputs.defconfig }}"
-          test -f "$DEF"
-          sed -i 's/\xEF\xBC\x88//g; s/\xEF\xBC\x89//g' "$DEF"
-
-          rm -rf out
-
-          MERGE=""
-          if [ "${{ inputs.merge_qgki }}" = "true" ]; then
-            for f in ${MERGE_CONFIG_FILES//,/ }; do
-              [ -f "arch/arm64/configs/$f" ] && MERGE="$MERGE $f"
-            done
-          fi
-          make O=out "${{ inputs.defconfig }}" $MERGE
-
-          scripts/config --file out/.config \
-            -e KSU \
-            -d KSU_TRACEPOINT_HOOK \
-            -e KSU_MANUAL_HOOK \
-            -d HEADERS_INSTALL \
-            -d UAPI_HEADER_TEST
-
-          if [ -d NoMount/kernel/src ] && grep -Rq 'config NOMOUNT' fs drivers kernel init security 2>/dev/null; then
-            scripts/config --file out/.config -e NOMOUNT
-          fi
-
-          make O=out olddefconfig
-          grep -q '^CONFIG_KSU=[ym]$' out/.config
-          grep -E 'CONFIG_KSU_(TRACEPOINT|MANUAL)_HOOK' out/.config || true
-
-      - name: Compatibilidad SELinux y verificación de hooks (5.4)
-        id: selinux
-        working-directory: kernel
-        env:
-          HOOK_MODE: ${{ inputs.hook_mode }}
-        run: |
-          set -euo pipefail
-          HIDE=$(find -L FinaSU_src KernelSU drivers/kernelsu -name selinux_hide.c -print -quit 2>/dev/null || true)
-          if [ -n "$HIDE" ]; then
-            for f in $(grep -rlE '\b(fake_state|ksu_selinux_status_lock)\b' --include='*.c' FinaSU_src KernelSU drivers/kernelsu 2>/dev/null | sort -u); do
-              sed -i -E 's/^([[:space:]]*)static[[:space:]]+([^;=(]*\b(fake_state|ksu_selinux_status_lock)\b)/\1\2/' "$f"
-            done
-            if ! grep -qE '^struct[[:space:]]+selinux_state[[:space:]]+fake_state\b' "$HIDE"; then
-              last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
-              last=${last:-1}
-              awk -v n="$last" '{print} NR==n{print "struct selinux_state fake_state;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
+          K="$GITHUB_WORKSPACE/device_kernel"
+          for d in "$K/drivers/kernelsu" "$K/KernelSU" "$K/FinaSU"; do
+            if [ -d "$d" ]; then
+              echo "Dir: $d"
+              if [ -d "$d/.git" ]; then
+                echo "  remote: $(git -C "$d" remote get-url origin 2>/dev/null) | commit: $(git -C "$d" log -1 --format='%h %s')"
+              fi
             fi
-            if ! grep -qE '^struct[[:space:]]+mutex[[:space:]]*\*[[:space:]]*ksu_selinux_status_lock\b' "$HIDE"; then
-              last=$(grep -n '^#include' "$HIDE" | tail -n1 | cut -d: -f1 || true)
-              last=${last:-1}
-              awk -v n="$last" '{print} NR==n{print "struct mutex *ksu_selinux_status_lock = NULL;"}' "$HIDE" > "$HIDE.tmp" && mv "$HIDE.tmp" "$HIDE"
-            fi
-          fi
+          done
+          grep -rnE "ksu_handle_|ksu_is_|ksu_execveat|CONFIG_KSU" "$K/fs/exec.c" "$K/fs/open.c" "$K/fs/stat.c" "$K/security/" 2>/dev/null | head -n 40 || echo "Sin hooks visibles en fs/ o security/"
+          grep -E "CONFIG_KSU|NOMOUNT|FGETPRIORITY" "$K/arch/arm64/configs/$DEFCONFIG_NAME" 2>/dev/null || true
+          find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
 
-          echo "--- Estado del árbol antes de compilar (sin KernelSU/FinaSU_src) ---"
-          git diff --stat -- . ':!KernelSU' ':!FinaSU_src' || true
-
-          echo "--- Verificando hooks reales en fs/ ---"
-          grep -rnE "ksu_handle_|ksu_is_|ksu_execveat" fs/exec.c fs/open.c fs/stat.c 2>/dev/null || echo "::warning::No se detectaron llamadas reales a hooks ksu en fs/"
-
-          if [ "$HOOK_MODE" = "bypass" ]; then
-            while IFS= read -r -d '' fp; do
-              sed -i -E 's/^[[:space:]]*\$\((error|warning)[[:space:]].*\) */# &/' "$fp"
-              echo "Bypass aplicado en $fp"
-            done < <(find . -path './out' -prune -o -name 'manual_hook_check.mk' -print0)
-          fi
-
-      - name: Compilar Image
+      - name: 🚀 Build Process
         id: build
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-          export ARCH=arm64 LLVM=1 LLVM_IAS=1
-          export PATH="$CLANG_DIR/bin:/usr/lib/ccache:$PATH"
+        uses: ./.github/workflows/build-process
 
-          if command -v ccache >/dev/null 2>&1; then
-            export CCACHE_MAXSIZE=8G
-            ccache -z || true
-            CC_CMD="ccache clang"
-          else
-            echo "::warning::ccache no encontrado; compilando con clang directo"
-            CC_CMD="clang"
-          fi
-
-          make -j"$(nproc)" O=out Image \
-            CC="$CC_CMD" LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
-            KCFLAGS="-Wno-error -Wno-unused-function -Wno-unused-variable -Wno-frame-larger-than" \
-            2>&1 | tee "$LOG_DIR/build.log"
-
-          command -v ccache >/dev/null 2>&1 && ccache -s || true
-          test -s out/arch/arm64/boot/Image
-
-      - name: Empaquetar AnyKernel3
+      - name: 📦 Package AnyKernel3 Flash Zip
         id: pack
+        if: env.PACK_METHOD == 'AnyKernel3'
+        shell: bash
         run: |
           set -euo pipefail
-          rm -rf ak3 && git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
-          cp kernel/out/arch/arm64/boot/Image ak3/Image
+          TIME=$(date +"%Y%m%d%H%M%S")
+          KERNEL_DIR="${GITHUB_WORKSPACE}/device_kernel"
+          TMP_DIR="${KERNEL_DIR}/tmp"
+          IMG_PATH="${KERNEL_DIR}/out/arch/arm64/boot/Image"
+          cd "${KERNEL_DIR}"
+          [[ -f "${IMG_PATH}" ]] || { echo "::error::❌ Image not found"; exit 1; }
+          IMG_SHA=$(sha256sum "${IMG_PATH}" | awk '{print $1}')
+          echo "IMG_SHA256=${IMG_SHA}" >> "${GITHUB_ENV}"
+          rm -rf "${TMP_DIR}" && mkdir -p "${TMP_DIR}"
+
+          AK3_DIR="${KERNEL_DIR}/AnyKernel3"
+          [[ -d "${AK3_DIR}" ]] || { echo "::error::❌ AnyKernel3 not found"; exit 1; }
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/joel27/NonGKI_Kernel_Build_2nd/mainline/Patches/anykernel.sh -o "${AK3_DIR}/anykernel.sh"
+          chmod +x "${AK3_DIR}/anykernel.sh"
           sed -i \
+            -e 's/^name=.*/name="11U-FinaSU"/' \
             -e 's/^do\.devicecheck=.*/do.devicecheck=0/' \
             -e 's/^IS_SLOT_DEVICE=.*/IS_SLOT_DEVICE=1/' \
             -e 's/^BLOCK=.*/BLOCK=boot/' \
-            ak3/anykernel.sh
-          ZIP="${DEVICE_CODENAME}-FinaSU-5.4-$(date -u +%Y%m%d%H%M%S).zip"
-          (cd ak3 && 7za a -tzip -mx9 "../$ZIP" ./* >/dev/null)
-          echo "ZIP_NAME=$ZIP" >> "$GITHUB_ENV"
+            "${AK3_DIR}/anykernel.sh"
 
-      - name: Informe rápido
+          cp -v "${IMG_PATH}" "${TMP_DIR}/Image"
+          TMP_SHA=$(sha256sum "${TMP_DIR}/Image" | awk '{print $1}')
+          [[ "${IMG_SHA}" == "${TMP_SHA}" ]] || { echo "::error::❌ Hash mismatch"; exit 1; }
+
+          if [[ "${{ env.PACK_KMODULES }}" == "true" ]]; then
+            MOD_DIR="${TMP_DIR}/modules/vendor/lib/modules"
+            mkdir -p "${MOD_DIR}"
+            find . -name "*.ko" -type f -print0 | xargs -0 cp -t "${MOD_DIR}/" 2>/dev/null || true
+            module_count=$(find "${MOD_DIR}" -name "*.ko" | wc -l)
+            [[ ${module_count} -eq 0 ]] && rm -rf "${TMP_DIR}/modules"
+          fi
+          cp -rp "${AK3_DIR}"/* "${TMP_DIR}/"
+          cd "${TMP_DIR}"
+          7za a -tzip -mx9 -mmt=on package.zip ./* >/dev/null
+          cd "${GITHUB_WORKSPACE}"
+
+          FINAL_ZIP="Kernel-FinaSU-TechMaster-11U-${TIME}.zip"
+          cp -fp "${TMP_DIR}/package.zip" "${FINAL_ZIP}"
+          echo "PACK_NAME=${FINAL_ZIP}" >> "${GITHUB_ENV}"
+          rm -rf "${TMP_DIR}"
+
+      - name: 🚀 Upload Artifact to Actions
+        id: upload
+        uses: actions/upload-artifact@v7
+        if: env.PACK_METHOD == 'AnyKernel3'
+        with:
+          name: Star-Kernel-FinaSU-Tech
+          path: ${{ env.PACK_NAME }}
+          compression-level: 0
+
+      - name: 📝 Informe de compilación (éxito o fallo)
         id: report
-        if: always()
+        if: ${{ always() }}
+        shell: bash {0}
+        env:
+          JOB_STATUS: ${{ job.status }}
+          O_CHECKOUT: ${{ steps.checkout.outcome }}
+          O_ENV: ${{ steps.env.outcome }}
+          O_READY: ${{ steps.ready.outcome }}
+          O_SUSFS: ${{ steps.susfs.outcome }}
+          O_NOKPROBE: ${{ steps.nokprobe.outcome }}
+          O_EXTRA: ${{ steps.extra.outcome }}
+          O_REKERNEL: ${{ steps.rekernel.outcome }}
+          O_DROID: ${{ steps.droid.outcome }}
+          O_BASEBAND: ${{ steps.baseband.outcome }}
+          O_NOMOUNT: ${{ steps.nomount.outcome }}
+          O_FGETPRIORITY: ${{ steps.fgetpriority.outcome }}
+          O_VPNHIDE: ${{ steps.vpnhide.outcome }}
+          O_STOCK: ${{ steps.stock.outcome }}
+          O_AUDIT_KSU: ${{ steps.audit_ksu.outcome }}
+          O_BUILD: ${{ steps.build.outcome }}
+          O_PACK: ${{ steps.pack.outcome }}
+          O_UPLOAD: ${{ steps.upload.outcome }}
         run: |
-          NOW=$(date +%s)
-          DUR=$(( NOW - ${T0:-$NOW} ))
+          K="$GITHUB_WORKSPACE/device_kernel"
+          R="$GITHUB_WORKSPACE/build-report.txt"
+          B=""
+          for c in "$K/build_full.log" "$K/build.log" "$K/out/build.log" "$GITHUB_WORKSPACE/build_full.log"; do
+            [ -f "$c" ] && { B="$c"; break; }
+          done
+          case "$JOB_STATUS" in
+            success) RES="✅ ÉXITO" ;;
+            cancelled) RES="⏹️ CANCELADO" ;;
+            *) RES="❌ FALLO" ;;
+          esac
+          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
+          REL=""
+          [ -f "$K/out/include/generated/utsrelease.h" ] && REL=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "$K/out/include/generated/utsrelease.h")
           {
-            echo "### Build FinaSU 5.4 (${{ job.status }})"
-            echo "- Inicio (UTC): ${START_UTC:-n/d} | Duración: $((DUR/60))m $((DUR%60))s"
-            echo "- Kernel: \`${KERNEL_REPO}\` @ \`${{ inputs.kernel_ref }}\`"
-            echo "- Defconfig: \`${{ inputs.defconfig }}\` | Hook mode: \`${{ inputs.hook_mode }}\`"
-            echo "- FinaSU ref: \`${{ inputs.finasu_ref }}\`"
-            echo "- NoMount: \`${{ inputs.nomount_enable }}\` (resultado: \`${{ steps.nomount.outcome }}\`)"
-            echo "- ZIP: \`${ZIP_NAME:-no generado}\`"
-            if [ -f "kernel/out/arch/arm64/boot/Image" ]; then
-              echo "- Image sha256: \`$(sha256sum kernel/out/arch/arm64/boot/Image | awk '{print $1}')\`"
-            fi
-            if [ -n "${ZIP_NAME:-}" ] && [ -f "$ZIP_NAME" ]; then
-              echo "- ZIP sha256: \`$(sha256sum "$ZIP_NAME" | awk '{print $1}')\`"
-            fi
+            echo "===== Xiaomi 11U (FinaSU): informe de compilación ====="
+            echo "Resultado: $RES | duración: $((DUR/60)) min $((DUR%60)) s"
+            echo "Kernel: $KERNEL_SOURCE @ $KERNEL_BRANCH | commit: $(git -C "$K" log -1 --format='%h %s' 2>/dev/null || echo n/d)"
+            echo "Versión compilada: ${REL:-(no generada)}"
+            echo "--- Componentes ---"
+            for d in "$K/drivers/kernelsu" "$K/KernelSU" "$K/FinaSU"; do
+              [ -d "$d/.git" ] && echo "$d: $(git -C "$d" remote get-url origin 2>/dev/null) @ $(git -C "$d" log -1 --format='%h %s')"
+            done
+            [ -f "$K/out/.config" ] && grep -E '^(# )?CONFIG_(KSU|FINASU|BAKASU|LTO_CLANG|CFI_CLANG)|NOMOUNT' "$K/out/.config" | head -n 60 || true
+            echo "--- Archivos .rej (SIEMPRE visible) ---"
+            echo "Total .rej: $(find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | wc -l)"
+            find "$K" -name '*.rej' -not -path '*/out/*' 2>/dev/null | head -n 30 || true
+            echo "--- Hashes ---"
+            [ -f "$K/out/arch/arm64/boot/Image" ] && echo "Image sha256: ${IMG_SHA256:-n/d}"
+            [ -n "${PACK_NAME:-}" ] && [ -f "$GITHUB_WORKSPACE/$PACK_NAME" ] && echo "ZIP sha256: $(sha256sum "$GITHUB_WORKSPACE/$PACK_NAME" | awk '{print $1}')"
+          } > "$R" 2>&1
+          {
+            echo "### $RES · Xiaomi 11U (FinaSU)"
+            echo '```'
+            head -n 90 "$R"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Subir artefacto y logs
+      - name: 📤 Subir informe de compilación
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: Star-Kernel-FinaSU-Report-${{ github.run_number }}
+          path: build-report.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: 📝 Upload Build Log Artifact
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: finasu-54-${{ github.run_number }}
-          path: |
-            ${{ env.ZIP_NAME }}
-            logs/*.log
+          name: Kernel-Compilation-Full-Log
+          path: device_kernel/build_full.log
           if-no-files-found: ignore
-
-      - name: Publicar Release (opcional)
-        if: inputs.publish_release == 'true' && success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="finasu_54_${{ github.run_number }}"
-          gh release create "$TAG" "${{ env.ZIP_NAME }}" \
-            --title "FinaSU 5.4 (${{ env.DEVICE_CODENAME }}) #${{ github.run_number }}" \
-            --generate-notes || \
-            gh release upload "$TAG" "${{ env.ZIP_NAME }}" --clobber
