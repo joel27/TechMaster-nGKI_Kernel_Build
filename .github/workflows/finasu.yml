@@ -595,9 +595,12 @@ jobs:
               out = []
               i = 0
               count = 0
+              # FIX: usar ^ en vez de (?:^|\n) para no consumir el newline
+              # El (?:^|\n) consumía el \n y lo perdía al hacer .strip(),
+              # fusionando `#if ... 0)static ...` en la misma línea.
               while i < len(content):
                   m = re.search(
-                      r'(?:^|\n)([ \t]*(?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
+                      r'^([ \t]*(?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
                       r'[a-zA-Z_][\w\s\*]*?\s+\w+\s*\([^;{]*?\)\s*)\{',
                       content[i:], re.M)
                   if not m:
@@ -631,6 +634,29 @@ jobs:
               if count == 0:
                   return 0
               stubbed = "".join(out)
+
+              # Sanity: comprobar que no se desbalanceó #if/#endif
+              pre_b = len(re.findall(r'^\s*#\s*if(?:def|ndef)?\b', content, re.M))
+              end_b = len(re.findall(r'^\s*#\s*endif\b', content, re.M))
+              pre_a = len(re.findall(r'^\s*#\s*if(?:def|ndef)?\b', stubbed, re.M))
+              end_a = len(re.findall(r'^\s*#\s*endif\b', stubbed, re.M))
+              if (pre_b, end_b) != (pre_a, end_a):
+                  print(f"::warning::Preprocessor counts changed in {os.path.basename(fpath)}: if {pre_b}->{pre_a}, endif {end_b}->{end_a}")
+
+              # Sanity: ninguna directiva preprocesador debe tener código pegado
+              merged = []
+              for line in stubbed.split("\n"):
+                  m2 = re.match(r'^\s*#(if|ifdef|ifndef|elif|else|endif)\b(.*)$', line)
+                  if m2:
+                      rest = m2.group(2)
+                      # Un `#if ... 0)static` sería el bug típico
+                      if re.search(r'\)\s*(?:static|inline|void|int|char|struct|extern)\b', rest):
+                          merged.append(line[:80])
+              if merged:
+                  print(f"::warning::Posible directiva preprocesador fusionada en {os.path.basename(fpath)}:")
+                  for ml in merged[:3]:
+                      print(f"   {ml}")
+
               stripped = content.replace("#include <linux/ksu_compat_54.h>\n", "", 1)
               wrapped = (
                   '#include <linux/version.h>\n'
@@ -651,14 +677,7 @@ jobs:
               "selinux_stubbed": 0, "rename_calls": 0,
           }
 
-          # ============================================================
           # Stub SELinux SIEMPRE en 5.4 (independiente de SUSFS)
-          #   Motivo: struct selinux_state.{policy_mutex,policy} y
-          #   struct selinux_policy.{sidtab,policydb,latest_granting}
-          #   son 5.10+. SUSFS built-in NO cambia esto — son cosas
-          #   independientes (SUSFS oculta archivos; FinaSU modifica
-          #   el policydb SELinux en runtime).
-          # ============================================================
           sd = os.path.join(root, "selinux")
           if os.path.isdir(sd):
               for fn in ("sepolicy.c", "rules.c"):
