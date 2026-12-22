@@ -138,7 +138,7 @@ jobs:
               "copy_to_kernel_nofault": "probe_kernel_write",
           }
 
-          SHIM = (
+          SHIM_MOUNT = (
               '#include <linux/uaccess.h>\n'
               'static int ksu_make_root_private_54(void)\n'
               '{\n'
@@ -151,7 +151,25 @@ jobs:
               '}\n'
           )
 
-          done = {"pgtable": 0, "path_mount": 0}
+          SHIM_ANON = (
+              'static inline int ksu_security_inode_init_security_anon_54(struct inode *inode,\n'
+              '                                const struct qstr *name,\n'
+              '                                const struct inode *context_inode)\n'
+              '{\n'
+              '    return 0;\n'
+              '}\n'
+          )
+
+          def inject_after_includes(text: str, shim: str) -> str:
+              if "ksu_security_inode_init_security_anon_54" in text:
+                  return text
+              matches = list(re.finditer(r"^#include[^\n]*\n", text, flags=re.M))
+              if matches:
+                  pos = matches[-1].end()
+                  return text[:pos] + "\n" + shim + "\n" + text[pos:]
+              return shim + "\n" + text
+
+          done = {"pgtable": 0, "path_mount": 0, "anon_sec": 0}
           for dp, _, files in os.walk(root):
               if "riscv64" in dp:
                   continue
@@ -173,7 +191,16 @@ jobs:
                       )
                       done["path_mount"] += n
                       if n:
-                          s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM, 1)
+                          s = s.replace('#include "util.h"\n', '#include "util.h"\n' + SHIM_MOUNT, 1)
+                  if f == "file_wrapper.c":
+                      s, n = re.subn(
+                          r"\bsecurity_inode_init_security_anon\b",
+                          "ksu_security_inode_init_security_anon_54",
+                          s,
+                      )
+                      done["anon_sec"] += n
+                      if n:
+                          s = inject_after_includes(s, SHIM_ANON)
                   if s != o:
                       open(p, "w").write(s)
 
