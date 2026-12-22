@@ -122,6 +122,31 @@ jobs:
       - name: 🔗 Patch for no-kprobe
         id: nokprobe
         uses: ./.github/workflows/patch-no-kprobe
+      
+      - name: 🛠️ Shim pgtable.h para FinaSU en 5.4
+        id: pgtable_shim
+        shell: bash
+        run: |
+         set -euo pipefail
+         K="$GITHUB_WORKSPACE/device_kernel"
+         cd "$K"
+         if [ ! -f include/linux/pgtable.h ] && [ -f arch/arm64/include/asm/pgtable.h ]; then
+         for dir in drivers/kernelsu FinaSU/kernel; do
+          if [ -d "$dir" ]; then
+            mkdir -p "$dir/include/linux"
+            cat > "$dir/include/linux/pgtable.h" <<'EOF'
+         #ifndef _KSU_SHIM_LINUX_PGTABLE_H
+         #define _KSU_SHIM_LINUX_PGTABLE_H
+         #include <asm/pgtable.h>
+         #endif
+             EOF
+            if [ -f "$dir/Kbuild" ] && ! grep -q 'include' "$dir/Kbuild"; then
+              printf '\nccflags-y += -I$(src)/include\n' >> "$dir/Kbuild"
+            fi
+          fi
+         done
+         fi
+         grep -rl 'linux/pgtable\.h' FinaSU KernelSU drivers/kernelsu 2>/dev/null | xargs -r sed -i 's|#include <linux/pgtable\.h>|#include <asm/pgtable.h>|g' || true
 
       - name: 🪛 Extra Kernel Options
         id: extra
