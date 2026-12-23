@@ -484,106 +484,40 @@ jobs:
           grep -rn -E '^[A-Za-z_].*\b(ksu_selinux_hide_(enabled|running)|ksu_selinux_status_lock|fake_status|initialize_fake_status)\b' \
             "$(readlink -f drivers/kernelsu)" || true
 
-      - name: 🔧 Resolver ksu_hide_setprocattr (hooks.c vs driver)
+      - name: 🔧 Stub débil para ksu_hide_setprocattr
         id: ksu_setprocattr
         working-directory: device_kernel
         run: |
           set -euo pipefail
-          python3 - <<'PYEOF'
-          import difflib, re, sys
-          from pathlib import Path
+          F=security/selinux/hooks.c
+          if ! grep -q 'ksu_hide_setprocattr' "$F"; then
+            echo "[skip] hooks.c no usa ksu_hide_setprocattr"
+            exit 0
+          fi
+          echo "== uso en hooks.c =="
+          grep -n -B3 -A4 'ksu_hide_setprocattr' "$F"
+          echo "== ksu_hide_setprocattr / setprocattr en el driver =="
+          grep -rn 'setprocattr' "$(readlink -f drivers/kernelsu)" || echo "(el driver no lo menciona)"
 
-          NAME = 'ksu_hide_setprocattr'
-          hooks = Path('security/selinux/hooks.c')
-          text = hooks.read_text(errors='replace')
-          if NAME not in text:
-              print(f'[skip] hooks.c no usa {NAME}')
-              sys.exit(0)
+          # El stub devuelve 0 ("no interceptar"). Con "!funcion()" eso cambiaria la logica.
+          if grep -qE '![[:space:]]*ksu_hide_setprocattr' "$F"; then
+            echo "::error::hooks.c usa !ksu_hide_setprocattr: un stub cambiaria la logica"
+            exit 1
+          fi
 
-          lines = text.split('\n')
-          for i, l in enumerate(lines):
-              if NAME in l:
-                  print(f'--- hooks.c:{i + 1}')
-                  for j in range(max(0, i - 3), min(len(lines), i + 4)):
-                      print(f'{j + 1}: {lines[j]}')
+          # Simbolo __weak: si el driver define la funcion, gana la del driver.
+          cat > security/selinux/ksu_weak_stubs.c <<'EOF'
+          #include <linux/compiler.h>
+          #include <linux/types.h>
 
-          drv = Path('drivers/kernelsu').resolve()
-          files = [p for p in drv.rglob('*') if p.suffix in ('.c', '.h') and p.is_file()]
-          print('== "setprocattr" en el driver ==')
-          for f in files:
-              for i, l in enumerate(f.read_text(errors='replace').split('\n')):
-                  if 'setprocattr' in l:
-                      print(f'{f.relative_to(drv)}:{i + 1}: {l.strip()}')
-
-          def excluded(src, idx):
-              """True si la linea idx queda fuera del build (5.4 con SUSFS) por un #if."""
-              stack = []
-              for l in src[:idx]:
-                  m = re.match(r'\s*#\s*(ifdef|ifndef|if|elif|else|endif)\b(.*)', l)
-                  if not m:
-                      continue
-                  d, c = m.group(1), m.group(2).strip()
-                  if d in ('if', 'ifdef', 'ifndef'):
-                      stack.append([d, c])
-                  elif d == 'elif' and stack:
-                      stack[-1] = ['if', c]
-                  elif d == 'else' and stack:
-                      stack[-1] = ['else_' + stack[-1][0], stack[-1][1]]
-                  elif d == 'endif' and stack:
-                      stack.pop()
-              for d, c in stack:
-                  if 'CONFIG_KSU_SUSFS' in c and (d in ('ifndef', 'else_ifdef') or '!defined(CONFIG_KSU_SUSFS)' in c.replace(' ', '')):
-                      return True
-                  if d == 'if' and re.search(r'LINUX_VERSION_CODE\s*>=\s*KERNEL_VERSION\(\s*(5\s*,\s*([5-9]|\d\d)|[6-9])', c):
-                      return True
-              return False
-
-          head = re.compile(r'^(?!extern\b)[A-Za-z_][\w \t\*]*?[ \t\*]' + NAME + r'\s*\(', re.M)
-          has_def = False
-          for f in files:
-              t = f.read_text(errors='replace')
-              for m in head.finditer(t):
-                  rest = t[m.end():]
-                  close = rest.find(')')
-                  if close >= 0 and rest[close + 1:].lstrip().startswith('{'):
-                      if not excluded(t.split('\n'), t.count('\n', 0, m.start())):
-                          has_def = True
-
-          if has_def:
-              st = re.compile(r'^static[ \t]+(?=[\w \t\*]*?\b' + NAME + r'\s*\()', re.M)
-              for f in files:
-                  t = f.read_text(errors='replace')
-                  new, k = st.subn('', t)
-                  if k:
-                      f.write_text(new)
-                      print(f'[export] {NAME}: quitado "static" en {f.relative_to(drv)}')
-              print(f'[ok] el driver define {NAME}; hooks.c no se toca')
-              sys.exit(0)
-
-          print(f'::warning::el driver no define {NAME} en este build; se neutraliza la llamada en hooks.c')
-          new = re.sub(r'^[ \t]*extern[^;\n]*\b' + NAME + r'\s*\([^;]*\);[ \t]*\n', '', text, flags=re.M)
-          call = re.compile(r'\b' + NAME + r'\s*\(')
-          pos = 0
-          while True:
-              m = call.search(new, pos)
-              if not m:
-                  break
-              depth, j = 0, m.end() - 1
-              while j < len(new):
-                  depth += {'(': 1, ')': -1}.get(new[j], 0)
-                  if depth == 0:
-                      break
-                  j += 1
-              if new[:m.start()].rstrip().endswith('!'):
-                  sys.exit(f'::error::hooks.c usa !{NAME}(...): no se puede neutralizar sin cambiar la logica. Revisa las lineas de arriba.')
-              ls = new.rfind('\n', 0, m.start()) + 1
-              alone = new[ls:m.start()].strip() == '' and new[j + 1:].lstrip(' \t').startswith(';')
-              rep = '(void)0' if alone else '0'
-              new = new[:m.start()] + rep + new[j + 1:]
-              pos = m.start() + len(rep)
-          hooks.write_text(new)
-          print(''.join(difflib.unified_diff(text.splitlines(True), new.splitlines(True), 'hooks.c (antes)', 'hooks.c (despues)')))
-          PYEOF
+          int __weak ksu_hide_setprocattr(const char *name, void *value, size_t size)
+          {
+          	return 0;
+          }
+          EOF
+          grep -q 'ksu_weak_stubs' security/selinux/Makefile || printf '\nselinux-y += ksu_weak_stubs.o\n' >> security/selinux/Makefile
+          echo "[ok] stub debil agregado (security/selinux/ksu_weak_stubs.c)"
+          tail -3 security/selinux/Makefile
 
       - name: Diagnose fs/stat.c return-type build break (read-only)
         working-directory: device_kernel
