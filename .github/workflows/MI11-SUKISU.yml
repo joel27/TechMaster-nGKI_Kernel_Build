@@ -46,9 +46,9 @@ env:
 
   SKIP_CLEAN_HOOK: "true"
 
-  NOMOUNT_ENABLE: "false"
-  FGETPRIORITY_ENABLE: "false"
-  VPNHIDE_ENABLE: "false"
+  NOMOUNT_ENABLE: "true"
+  FGETPRIORITY_ENABLE: "true"
+  VPNHIDE_ENABLE: "true"
 
   AK3_SOURCE: "https://github.com/osm0sis/AnyKernel3.git"
   AK3_BRANCH: "master"
