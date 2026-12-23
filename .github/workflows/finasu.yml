@@ -587,7 +587,6 @@ jobs:
           )
 
           def make_stub_body(sig):
-              """Devuelve el body stub para la firma dada."""
               before = sig.split("(")[0].strip()
               if "*" in before:
                   return " { return NULL; }"
@@ -599,15 +598,11 @@ jobs:
               return " { return 0; }"
 
           def stub_selinux_file(h_path, c_path):
-              """Stubber robusto: header-first, .c-regex como fallback.
-              Devuelve número de funciones stubbeadas."""
               c_content = open(c_path, errors="replace").read()
               if "KSU_54_STUB_MARKER" in c_content:
                   return 0
-
               stubs = {}
 
-              # --- Barrera 1: header prototypes ---
               if os.path.exists(h_path):
                   h_content = open(h_path, errors="replace").read()
                   for m in re.finditer(
@@ -626,7 +621,6 @@ jobs:
                       fname = nm.group(2)
                       stubs[fname] = f"{sig}{make_stub_body(sig)}"
 
-              # --- Barrera 2: .c regex fallback ---
               for m in re.finditer(
                   r'^([ \t]*)((?:static\s+|inline\s+|__\w+\s+|extern\s+)*'
                   r'[a-zA-Z_][\w\s\*]*?[\s\*]+\w+\s*\([^;{]*?\))\s*\{',
@@ -648,22 +642,13 @@ jobs:
                   return 0
 
               stub_text = "\n".join(stubs.values())
-
-              # Validación: ¿quedó algo de 5.10+ en los stubs?
               for pat in (r'\bpolicydb\b', r'\bpolicy_mutex\b', r'\bsidtab\b', r'\.latest_granting\b'):
                   if re.search(pat, stub_text):
                       print(f"   ::warning:: {os.path.basename(c_path)}: '{pat}' aún en stubs")
 
-              # ============================================================
-              # FIX: extraer #include del .c y moverlos ANTES del #if 5.10
-              #      para que la rama 5.4 (stubs) los vea.
-              #      Antes estaban dentro del #if >=5.10 → u64, size_t,
-              #      bool, etc. no definidos en 5.4.
-              # ============================================================
               includes_list = []
               for m in re.finditer(r'^[ \t]*#include[^\n]*\n', c_content, re.M):
                   inc = m.group(0)
-                  # No duplicar version.h (ya está en el wrapper)
                   if 'linux/version.h' in inc:
                       continue
                   includes_list.append(inc)
@@ -695,9 +680,9 @@ jobs:
               "path_mount": 0, "anon_sec": 0, "seccomp_nr": 0, "fsnotify": 0,
               "do_faccessat": 0, "user_nofault_from": 0, "user_nofault_to": 0,
               "selinux_stubbed": 0, "rename_calls": 0,
+              "sched_signal_hdr": 0, "init_task_hdr": 0,
           }
 
-          # Stub SELinux con header-first + includes movidos
           sd = os.path.join(root, "selinux")
           if os.path.isdir(sd):
               for cname in ("sepolicy.c", "rules.c"):
@@ -738,6 +723,22 @@ jobs:
                   if "put_task_struct" in s and "#include <linux/sched/task.h>" not in s:
                       s = inject_after_includes(s, "#include <linux/sched/task.h>\n")
                       done["put_task_struct_hdr"] += 1
+
+                  # ============================================================
+                  # tasklist_lock / task_pgrp / task_session → sched/signal.h
+                  # (5.4 no los arrastra con <linux/sched.h>)
+                  # ============================================================
+                  if re.search(r'\b(tasklist_lock|task_pgrp|task_session|task_ppid_nr|task_tgid_nr|find_task_by_vpid|for_each_process)\b', s) \
+                     and '#include <linux/sched/signal.h>' not in s:
+                      s = inject_after_includes(s, '#include <linux/sched/signal.h>\n')
+                      done["sched_signal_hdr"] += 1
+
+                  # ============================================================
+                  # init_task → init_task.h (5.4 lo declara ahí)
+                  # ============================================================
+                  if re.search(r'\binit_task\b', s) and '#include <linux/init_task.h>' not in s:
+                      s = inject_after_includes(s, '#include <linux/init_task.h>\n')
+                      done["init_task_hdr"] += 1
 
                   if has_mmap_lock_hdr and "#include <linux/mmap_lock.h>" not in s:
                       if any(tok in s for tok in ("mmap_read_lock(", "mmap_write_lock(", "mmap_read_unlock(", "mmap_write_unlock(")):
