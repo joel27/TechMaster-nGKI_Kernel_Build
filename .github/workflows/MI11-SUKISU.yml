@@ -46,9 +46,9 @@ env:
 
   SKIP_CLEAN_HOOK: "true"
 
-  NOMOUNT_ENABLE: "true"
-  FGETPRIORITY_ENABLE: "true"
-  VPNHIDE_ENABLE: "true"
+  NOMOUNT_ENABLE: "false"
+  FGETPRIORITY_ENABLE: "false"
+  VPNHIDE_ENABLE: "false"
 
   AK3_SOURCE: "https://github.com/osm0sis/AnyKernel3.git"
   AK3_BRANCH: "master"
@@ -518,6 +518,55 @@ jobs:
           grep -q 'ksu_weak_stubs' security/selinux/Makefile || printf '\nselinux-y += ksu_weak_stubs.o\n' >> security/selinux/Makefile
           echo "[ok] stub debil agregado (security/selinux/ksu_weak_stubs.c)"
           tail -3 security/selinux/Makefile
+
+      - name: 🩺 Arreglos de arranque para star (tomados de PROBAR.yml)
+        id: boot_fixes
+        working-directory: device_kernel
+        run: |
+          set -euo pipefail
+          # 1) orden de init de cpufreq (bootloop en star)
+          python3 - <<'PYEOF'
+          import sys
+          pc = 'drivers/cpufreq/qcom-cpufreq-hw.c'
+          s = open(pc).read()
+          lock_line = "for_each_possible_cpu(cpu)\n\t\tspin_lock_init(&qcom_cpufreq_counter[cpu].lock);\n"
+          i = s.find(lock_line)
+          j = s.find("\tof_platform_populate(pdev->dev.of_node")
+          if i == -1 or j == -1 or j < i:
+              sys.exit('::error::no encuentro las lineas ancla en qcom-cpufreq-hw.c')
+          region = s[i:j]
+          print('== codigo actual ==')
+          print(region)
+          drv = 'cpufreq_register_driver(&cpufreq_qcom_hw_driver);'
+          cb = 'register_cpu_cycle_counter_cb(&cycle_counter_cb);'
+          if region.count('= ' + drv) != 1 or region.count('= ' + cb) != 1:
+              sys.exit('::error::cpufreq_register_driver / cycle_counter no aparecen una vez cada uno')
+          if region.index('= ' + drv) < region.index('= ' + cb):
+              print('[skip] el arbol YA registra cpufreq_register_driver primero: esta no es la causa del bootloop')
+              sys.exit(0)
+          good = lock_line + """
+          \t/*
+          \t * cpufreq_register_driver() debe registrarse primero para evitar bootloop en star.
+          \t */
+          \trc = cpufreq_register_driver(&cpufreq_qcom_hw_driver);
+          \tif (rc) {
+          \t\tdev_err(&pdev->dev, "CPUFreq HW driver failed to register\\n");
+          \t\treturn rc;
+          \t}
+          \trc = register_cpu_cycle_counter_cb(&cycle_counter_cb);
+          \tif (rc) {
+          \t\tdev_err(&pdev->dev, "cycle counter cb failed to register\\n");
+          \t\treturn rc;
+          \t}
+          """
+          open(pc, 'w').write(s[:i] + good + s[j:])
+          print('[ok] orden corregido: el arbol NO traia el arreglo de PROBAR')
+          PYEOF
+          # 2) pstore para leer el panic tras un bootloop, y version como la de PROBAR
+          DEF="arch/arm64/configs/${DEFCONFIG_NAME}"
+          printf '\nCONFIG_PSTORE=y\nCONFIG_PSTORE_RAM=y\nCONFIG_PSTORE_CONSOLE=y\nCONFIG_LOCALVERSION=""\n' >> "$DEF"
+          printf -- '--6-g59565037-ab63821773' > .scmversion
+          tail -6 "$DEF"
 
       - name: Diagnose fs/stat.c return-type build break (read-only)
         working-directory: device_kernel
