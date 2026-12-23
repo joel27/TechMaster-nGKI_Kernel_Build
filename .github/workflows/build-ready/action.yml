@@ -128,7 +128,7 @@ runs:
 
           clone_with_fallback() {
             if [[ -n "${git_url:-}" ]] && git ls-remote --exit-code "$git_url" >/dev/null 2>&1; then
-              git clone --depth=1 "$git_url" -b "$branch" "$folder"
+              git clone "$git_url" -b "$branch" "$folder"
             else
               echo "::warning::No se pudo acceder a '${git_url:-}'. Usando fallback '$fallback_url'..."
               git clone --depth=1 "$fallback_url" -b "$fallback_branch" "$folder"
