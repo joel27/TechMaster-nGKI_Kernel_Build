@@ -296,6 +296,10 @@ jobs:
               echo "[skip] el kernel ya declara ${NEW}"
               continue
             fi
+            if grep -rqE "^[[:space:]]*#[[:space:]]*define[[:space:]]+${NEW}\b|^[A-Za-z_].*[[:space:]*]${NEW}\(" "$DRV"; then
+              echo "[skip] el driver ya trae su propio compat para ${NEW}"
+              continue
+            fi
             if ! grep -qs "${OLD}" include/linux/uaccess.h; then
               if [ "$NEW" = "strncpy_from_user_nofault" ]; then
                 OLD="strncpy_from_user"
@@ -335,6 +339,10 @@ jobs:
           SKIP = ('DEFINE_STATIC_KEY', 'static_key_true', 'static_key_false', 'static_key_enabled(', 'static_branch_')
           files = [f for f in drv.rglob('*') if f.suffix in ('.c', '.h') and f.is_file()]
           for nm, pol in sorted(keys.items()):
+              have = re.compile(r'DEFINE_STATIC_KEY_(?:TRUE|FALSE)(?:_RO)?\(\s*' + nm + r'\b')
+              if any(have.search(f.read_text(errors='replace')) for f in files):
+                  print(f'[skip] {nm}: el driver ya lo define como static key')
+                  continue
               POL = pol.upper()
               decl = re.compile(r'^(\s*)extern\s+bool\s+' + nm + r'\s*;', re.M)
               dfn = re.compile(r'^(?:static\s+)?bool\s+' + nm + r'\b[^;=]*=\s*(true|false)\s*;', re.M)
@@ -400,45 +408,81 @@ jobs:
               'ksu_selinux_hide_enabled': 'bool ksu_selinux_hide_enabled __read_mostly;',
           }
 
-          def unstatic(text, name):
-              rx = re.compile(r'^static[ \t]+(?=(?:[\w \t\*]*?[ \t\*]|DEFINE_\w+\([ \t]*)' + re.escape(name) + r'\b)', re.M)
-              return rx.subn('', text)
+          # El driver es "unity build" (ksu.c incluye los .c), asi que hay que mirar TODOS los .c y .h
+          files = sorted(p for p in drv.rglob('*') if p.suffix in ('.c', '.h') and p.is_file())
 
-          def is_defined(name, files):
-              rx = re.compile(r'^(?!static\b|extern\b)(?:[\w \t\*]*?[ \t\*]|DEFINE_\w+\([ \t]*)'
-                              + re.escape(name) + r'\b[ \t]*(?:__read_mostly[ \t]*)?(?:=|;|\[|\(|\))', re.M)
-              return any(rx.search(f.read_text(errors='replace')) for f in files)
+          def occurrences(name):
+              """Declaraciones/definiciones de nivel de archivo (columna 0) de un simbolo."""
+              rx = re.compile(r'^(static[ \t]+|extern[ \t]+)?((?:[A-Za-z_][\w \t\*]*?[ \t\*]|DEFINE_\w+\([ \t]*)'
+                              + name + r'\b)(.*)$')
+              found = []
+              for f in files:
+                  for i, line in enumerate(f.read_text(errors='replace').split('\n')):
+                      m = rx.match(line)
+                      if not m or line.startswith(('return ', 'else ', 'goto ')):
+                          continue
+                      sc = (m.group(1) or '').strip()
+                      head, rest = m.group(2), m.group(3)
+                      if 'DEFINE_' in head:
+                          kind = 'def'
+                      elif rest.lstrip().startswith('('):
+                          kind = 'func'
+                      elif '=' in rest:
+                          kind = 'def'
+                      else:
+                          kind = 'decl'
+                      found.append((f, i, sc, kind))
+              return found
 
-          text = hide.read_text(errors='replace')
-          orig = text
-          for n in EXPORT:
-              text, k = unstatic(text, n)
-              if k:
-                  print(f'[export] {n}: quitado "static" ({k} linea/s)')
-          if text != orig:
-              hide.write_text(text)
+          def edit(f, i, new_sc):
+              lines = f.read_text(errors='replace').split('\n')
+              lines[i] = re.sub(r'^static[ \t]+', new_sc, lines[i])
+              f.write_text('\n'.join(lines))
 
-          if re.search(r'DEFINE_MUTEX\([ \t]*ksu_selinux_status_lock\b|^(?:static[ \t]+)?struct[ \t]+mutex[ \t]+ksu_selinux_status_lock\b', text, re.M):
-              sys.exit('::error::ksu_selinux_status_lock es un mutex (objeto) en el driver, pero el kernel lo declara como "struct mutex *". Cambia el extern/uso en selinuxfs.c o usa un driver que lo defina como puntero.')
-
-          files = [p for p in drv.rglob('*.c')] + list(Path('security/selinux').glob('*.c'))
           extra = []
           for n in EXPORT:
-              if is_defined(n, files):
+              occ = occurrences(n)
+              has_def = any(k == 'def' and sc != 'extern' for _, _, sc, k in occ)
+              keeper = None
+              if not has_def and not any(k == 'func' for _, _, _, k in occ):
+                  # sin inicializador: una sola declaracion static pasa a ser la definicion
+                  if not any(k == 'decl' and sc == '' for _, _, sc, k in occ):
+                      st = [(f, i) for f, i, sc, k in occ if sc == 'static']
+                      st.sort(key=lambda x: x[0].suffix != '.c')
+                      keeper = st[0] if st else None
+              for f, i, sc, kind in occ:
+                  if sc != 'static':
+                      continue
+                  if kind in ('def', 'func') or (f, i) == keeper:
+                      edit(f, i, '')
+                      print(f'[export] {n}: quitado "static" en {f.relative_to(drv)}:{i + 1}')
+                  else:
+                      edit(f, i, 'extern ')
+                      print(f'[export] {n}: declaracion "static" -> "extern" en {f.relative_to(drv)}:{i + 1}')
+
+              if n == 'ksu_selinux_status_lock':
+                  obj = re.compile(r'^(?:static[ \t]+)?(?:DEFINE_MUTEX\([ \t]*|struct[ \t]+mutex[ \t]+)' + n + r'\b', re.M)
+                  if any(obj.search(f.read_text(errors='replace')) for f in files):
+                      sys.exit('::error::ksu_selinux_status_lock es un mutex (objeto) en el driver, pero el kernel lo declara como "struct mutex *".')
+
+              defined = any(sc == '' for _, _, sc, _ in occurrences(n))
+              kernel_def = any(re.search(r'^(?!extern\b|static\b)[\w \t\*]*?[ \t\*]' + n + r'\b', p.read_text(errors='replace'), re.M)
+                               for p in Path('security/selinux').glob('*.c'))
+              if defined or kernel_def:
                   print(f'[ok]     {n}: definido sin static')
               elif n in FALLBACK:
                   print(f'::warning::{n} no existe en el driver; creo fallback inocuo: {FALLBACK[n]}')
                   extra.append(FALLBACK[n])
               else:
-                  sys.exit(f'::error::{n} no existe en el driver ({hide}). El driver pineado no es compatible con el parche SELinux del kernel.')
+                  sys.exit(f'::error::{n} no existe en el driver. Este driver no es compatible con el parche SELinux del kernel.')
 
           if extra:
               hide.write_text(hide.read_text() +
                   '\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/mutex.h>\n' + '\n'.join(extra) + '\n#endif\n')
           PYEOF
           echo "== definiciones resultantes en el driver =="
-          grep -rn -E 'ksu_selinux_hide_(enabled|running)|ksu_selinux_status_lock|fake_status|initialize_fake_status' \
-            drivers/kernelsu/feature/selinux_hide.c || true
+          grep -rn -E '^[A-Za-z_].*\b(ksu_selinux_hide_(enabled|running)|ksu_selinux_status_lock|fake_status|initialize_fake_status)\b' \
+            "$(readlink -f drivers/kernelsu)" || true
 
       - name: Diagnose fs/stat.c return-type build break (read-only)
         working-directory: device_kernel
