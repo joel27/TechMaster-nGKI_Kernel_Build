@@ -40,39 +40,12 @@ on:
         options:
           - "true"
           - "false"
-      clang:
-        description: "Compilador"
-        type: choice
-        options:
-          - zyc-16
-          - llvm-17
-        default: zyc-16
-      lto:
-        description: "LTO"
-        type: choice
-        options:
-          - none
-          - thin
-          - full
-        default: none
-      cfi:
-        description: "CFI Clang (requiere LTO thin o full)"
-        type: boolean
-        default: false
-      uapi_test:
-        description: "Compile test de headers UAPI (puede romper el build)"
-        type: boolean
-        default: false
-      bpf_sk:
-        description: "BPF SKMSG / SOCKMAP"
-        type: boolean
-        default: false
 
 env:
   KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
   KERNEL_BRANCH: dynamic-v2
-  KERNEL_COMMIT_PIN: "76239738"
-  DEFCONFIG_NAME: vendor/star2_defconfig
+  KERNEL_COMMIT_PIN: "e68a335e"
+  DEFCONFIG_NAME: vendor/star_defconfig
   DEVICE_CODENAME: star
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
@@ -86,11 +59,6 @@ env:
   NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
   NOMOUNT_REF: ${{ inputs.nomount_ref }}
   NOMOUNT_REQUIRED: ${{ inputs.nomount_required }}
-  CLANG_CHOICE: ${{ inputs.clang }}
-  LTO_MODE: ${{ inputs.lto }}
-  CFI_ENABLE: ${{ inputs.cfi }}
-  UAPI_TEST: ${{ inputs.uapi_test }}
-  BPF_SK: ${{ inputs.bpf_sk }}
 
 concurrency:
   group: ${{ github.workflow }}
@@ -99,7 +67,7 @@ concurrency:
 jobs:
   build-kernel:
     runs-on: ubuntu-22.04
-    timeout-minutes: 240
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:
@@ -201,7 +169,6 @@ jobs:
             ccache-sukisu-star-
 
       - name: Cache Clang Toolchain
-        if: inputs.clang != 'llvm-17'
         uses: actions/cache@v5
         id: clang-cache
         with:
@@ -209,7 +176,7 @@ jobs:
           key: clang-zycromerz-16.0.6-20260807-x86_64
 
       - name: Download Clang 16.0.6 (ZyCromerZ)
-        if: inputs.clang != 'llvm-17' && steps.clang-cache.outputs.cache-hit != 'true'
+        if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Download Clang 16.0.6" "ZyCromerZ" >> "$STEPS_LOG"
@@ -225,16 +192,6 @@ jobs:
               rmdir "$TOPDIR"
             fi
           fi
-
-      - name: Install LLVM 17
-        if: inputs.clang == 'llvm-17'
-        run: |
-          set -euo pipefail
-          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Install LLVM 17" "apt.llvm.org" >> "$STEPS_LOG"
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          sudo bash /tmp/llvm.sh 17
-          sudo apt-get install -y llvm-17
-          echo "CLANG_DIR=/usr/lib/llvm-17" >> "$GITHUB_ENV"
 
       - name: Verify Clang
         run: |
@@ -666,11 +623,12 @@ jobs:
 
           # --- Fix 1: timing side-channel en my_setprocattr (hooks.c) ---
           # Un escritor de contexto invalido (no comienza con '\n') hace el parseo extra
-          # contra ksu_fake_state(); uno que empieza con '\n', del mismo tamano, no lo
-          # hace y retorna antes. Esa diferencia de trabajo es la que mide un detector
-          # por tiempos (ver KernelSU PR #3938, "Mitigate selinux_hide timing
-          # side-channel exposure"). El arreglo iguala el trabajo en ambos casos sin
-          # cambiar la decision final (siempre termina llamando a selinux_setprocattr).
+          # via susfs_security_context_to_sid(); uno que empieza con '\n', del mismo
+          # tamano, no lo hace y retorna antes. Esa diferencia de trabajo es la que mide
+          # un detector por tiempos (ver KernelSU PR #3938, "Mitigate selinux_hide
+          # timing side-channel exposure"). El arreglo iguala el trabajo en ambos casos
+          # sin cambiar la decision final (siempre termina llamando a
+          # selinux_setprocattr).
           HOOKS = 'security/selinux/hooks.c'
           s = open(HOOKS, encoding='utf-8', errors='surrogateescape').read()
 
@@ -680,8 +638,7 @@ jobs:
           \t\t\tsize--;
           \t\t}
 
-          \t\terror = security_context_to_sid(ksu_fake_state(), value, size,
-          \t\t\t\t\t\t&sid, GFP_KERNEL);
+          \t\terror = susfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);
           \t\tif (error)
           \t\t\treturn error;
           \t}"""
@@ -692,10 +649,9 @@ jobs:
           \t\t}
 
           \t\tif (size)
-          \t\t\tsecurity_context_to_sid(ksu_fake_state(), value, size,
-          \t\t\t\t\t\t&sid, GFP_KERNEL);
+          \t\t\tsusfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);
           \t}"""
-          ALREADY1 = "if (size && str[0]) {" in s and "if (size)\n\t\t\tsecurity_context_to_sid(ksu_fake_state()" in s
+          ALREADY1 = "if (size)\n\t\t\tsusfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);" in s
 
           if ALREADY1:
               print('[skip] fix #1 (timing setprocattr): ya aplicado en', HOOKS)
@@ -727,9 +683,6 @@ jobs:
           \t// (DirtySepolicy) vean aqui las reglas extra que KSU registra via
           \t// ksu_fake_state().
           \treturn sel_write_access(file, buf, size);"""
-          ALREADY2 = s2.count(OLD2) == 0 and 'return sel_write_access(file, buf, size);\n\n\tlength = avc_has_perm' not in s2 and (
-              "// SELinux hide: responder siempre con la decision real" in s2
-          )
 
           if "// SELinux hide: responder siempre con la decision real" in s2:
               print('[skip] fix #2 (DirtySepolicy access) ya aplicado en', SELFS)
@@ -866,30 +819,7 @@ jobs:
               --disable DEBUG_INFO_DWARF4
           fi
 
-          # --- Extras pedidos desde el formulario ---
-          WANT=""
-          case "$LTO_MODE" in
-            thin) scripts/config --file out/.config -d LTO_NONE -e LTO_CLANG -e THINLTO; WANT="LTO_CLANG THINLTO" ;;
-            full) scripts/config --file out/.config -d LTO_NONE -e LTO_CLANG -d THINLTO; WANT="LTO_CLANG" ;;
-          esac
-          if [ "$CFI_ENABLE" = "true" ]; then
-            if [ "$LTO_MODE" = "none" ]; then echo "::error::CFI necesita LTO thin o full"; exit 1; fi
-            scripts/config --file out/.config -e CFI_CLANG; WANT="$WANT CFI_CLANG"
-          fi
-          if [ "$UAPI_TEST" = "true" ]; then
-            scripts/config --file out/.config -e HEADERS_INSTALL -e UAPI_HEADER_TEST
-            WANT="$WANT HEADERS_INSTALL UAPI_HEADER_TEST"
-          fi
-          if [ "$BPF_SK" = "true" ]; then
-            scripts/config --file out/.config -e BPF_STREAM_PARSER -e BPF_SKMSG -e BPF_SOCKMAP
-            WANT="$WANT BPF_STREAM_PARSER BPF_SKMSG BPF_SOCKMAP"
-          fi
-
           make O=out ARCH=arm64 olddefconfig
-          for s in $WANT; do
-            if grep -q "^CONFIG_$s=y" out/.config; then echo "OK: CONFIG_$s"
-            else echo "::notice::CONFIG_$s no quedó activado (no existe o le falta una dependencia)"; fi
-          done
 
           for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
