@@ -40,12 +40,39 @@ on:
         options:
           - "true"
           - "false"
+      clang:
+        description: "Compilador"
+        type: choice
+        options:
+          - zyc-16
+          - llvm-17
+        default: zyc-16
+      lto:
+        description: "LTO"
+        type: choice
+        options:
+          - none
+          - thin
+          - full
+        default: none
+      cfi:
+        description: "CFI Clang (requiere LTO thin o full)"
+        type: boolean
+        default: false
+      uapi_test:
+        description: "Compile test de headers UAPI (puede romper el build)"
+        type: boolean
+        default: false
+      bpf_sk:
+        description: "BPF SKMSG / SOCKMAP"
+        type: boolean
+        default: false
 
 env:
   KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
   KERNEL_BRANCH: dynamic-v2
   KERNEL_COMMIT_PIN: "76239738"
-  DEFCONFIG_NAME: vendor/star_defconfig
+  DEFCONFIG_NAME: vendor/star2_defconfig
   DEVICE_CODENAME: star
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
@@ -59,6 +86,11 @@ env:
   NOMOUNT_ENABLE: ${{ inputs.nomount_enable }}
   NOMOUNT_REF: ${{ inputs.nomount_ref }}
   NOMOUNT_REQUIRED: ${{ inputs.nomount_required }}
+  CLANG_CHOICE: ${{ inputs.clang }}
+  LTO_MODE: ${{ inputs.lto }}
+  CFI_ENABLE: ${{ inputs.cfi }}
+  UAPI_TEST: ${{ inputs.uapi_test }}
+  BPF_SK: ${{ inputs.bpf_sk }}
 
 concurrency:
   group: ${{ github.workflow }}
@@ -66,8 +98,8 @@ concurrency:
 
 jobs:
   build-kernel:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
     permissions:
       contents: write
     steps:
@@ -90,7 +122,7 @@ jobs:
 
       - name: Checkout Kernel Source
         id: checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.KERNEL_REPO }}
           ref: ${{ env.KERNEL_BRANCH }}
@@ -160,7 +192,7 @@ jobs:
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5 || true
 
       - name: Cache ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-sukisu-star-${{ env.KERNEL_COMMIT_PIN }}-clean-v1
@@ -169,14 +201,15 @@ jobs:
             ccache-sukisu-star-
 
       - name: Cache Clang Toolchain
-        uses: actions/cache@v5
+        if: inputs.clang != 'llvm-17'
+        uses: actions/cache@v6
         id: clang-cache
         with:
           path: ${{ env.CLANG_DIR }}
           key: clang-zycromerz-16.0.6-20260807-x86_64
 
       - name: Download Clang 16.0.6 (ZyCromerZ)
-        if: steps.clang-cache.outputs.cache-hit != 'true'
+        if: inputs.clang != 'llvm-17' && steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Download Clang 16.0.6" "ZyCromerZ" >> "$STEPS_LOG"
@@ -192,6 +225,16 @@ jobs:
               rmdir "$TOPDIR"
             fi
           fi
+
+      - name: Install LLVM 17
+        if: inputs.clang == 'llvm-17'
+        run: |
+          set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Install LLVM 17" "apt.llvm.org" >> "$STEPS_LOG"
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 17
+          sudo apt-get install -y llvm-17
+          echo "CLANG_DIR=/usr/lib/llvm-17" >> "$GITHUB_ENV"
 
       - name: Verify Clang
         run: |
@@ -819,7 +862,30 @@ jobs:
               --disable DEBUG_INFO_DWARF4
           fi
 
+          # --- Extras pedidos desde el formulario ---
+          WANT=""
+          case "$LTO_MODE" in
+            thin) scripts/config --file out/.config -d LTO_NONE -e LTO_CLANG -e THINLTO; WANT="LTO_CLANG THINLTO" ;;
+            full) scripts/config --file out/.config -d LTO_NONE -e LTO_CLANG -d THINLTO; WANT="LTO_CLANG" ;;
+          esac
+          if [ "$CFI_ENABLE" = "true" ]; then
+            if [ "$LTO_MODE" = "none" ]; then echo "::error::CFI necesita LTO thin o full"; exit 1; fi
+            scripts/config --file out/.config -e CFI_CLANG; WANT="$WANT CFI_CLANG"
+          fi
+          if [ "$UAPI_TEST" = "true" ]; then
+            scripts/config --file out/.config -e HEADERS_INSTALL -e UAPI_HEADER_TEST
+            WANT="$WANT HEADERS_INSTALL UAPI_HEADER_TEST"
+          fi
+          if [ "$BPF_SK" = "true" ]; then
+            scripts/config --file out/.config -e BPF_STREAM_PARSER -e BPF_SKMSG -e BPF_SOCKMAP
+            WANT="$WANT BPF_STREAM_PARSER BPF_SKMSG BPF_SOCKMAP"
+          fi
+
           make O=out ARCH=arm64 olddefconfig
+          for s in $WANT; do
+            if grep -q "^CONFIG_$s=y" out/.config; then echo "OK: CONFIG_$s"
+            else echo "::notice::CONFIG_$s no quedó activado (no existe o le falta una dependencia)"; fi
+          done
 
           for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
@@ -1167,7 +1233,7 @@ jobs:
 
       - name: Upload Artifact
         id: upload
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Star-SukiSU-Nova-Tech
           path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
@@ -1299,7 +1365,7 @@ jobs:
 
       - name: Upload build log
         if: ${{ always() }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: star-SukiSU-Nova-Tech-build-log
           path: |
