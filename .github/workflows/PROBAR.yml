@@ -98,7 +98,7 @@ concurrency:
 
 jobs:
   build-kernel:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
       contents: write
@@ -188,7 +188,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev \
             zip unzip python3 perl git curl ccache xxd cpio kmod \
-            libtinfo5
+            libtinfo6
+          # libtinfo5 ya no existe en los repos de Ubuntu 24.04 (noble); los
+          # binarios viejos (p. ej. el toolchain prebuilt) que lo buscan usan
+          # este symlink a libtinfo6, que si viene en la imagen base.
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5 || true
 
       - name: Cache ccache
