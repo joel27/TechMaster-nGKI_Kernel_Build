@@ -71,8 +71,8 @@ on:
 env:
   KERNEL_REPO: joel27/android_kernel_xiaomi_sm8350-hyperos
   KERNEL_BRANCH: dynamic-v2
-  KERNEL_COMMIT_PIN: "e68a335e"
-  DEFCONFIG_NAME: vendor/star_defconfig
+  KERNEL_COMMIT_PIN: "76239738"
+  DEFCONFIG_NAME: vendor/star2_defconfig
   DEVICE_CODENAME: star
   OUTPUT_DIR: out
   CLANG_DIR: ${{ github.workspace }}/toolchains/clang
