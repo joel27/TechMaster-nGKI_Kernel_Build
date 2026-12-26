@@ -315,6 +315,29 @@ jobs:
           grep -q '#include <linux/uaccess.h>' "$EVENT" || sed -i '1i #include <linux/uaccess.h>' "$EVENT"
           sed -i 's/\bstrncpy_from_user_nofault(/strncpy_from_user(/g' "$EVENT"
 
+      - name: Quitar side-channels de selinux_hide (pr_info + audit en ruta destroy)
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Quitar side-channels selinux_hide" "pr_info/audit destroy" >> "$STEPS_LOG"
+          HIDE="SukiSU_src/kernel/feature/selinux_hide.c"
+          test -f "$HIDE" || { echo "::error::$HIDE no existe"; exit 1; }
+          # Causa raiz del canal lateral de ~1459 ns: estos pr_info solo se ejecutan cuando
+          # ksu_should_destroy_context() es verdadero (p.ej. u:r:ksu:s0) y no para un tipo
+          # inexistente. Con CONFIG_PSTORE_CONSOLE cada printk cuesta ~1-3 us: diferencia
+          # medible que delata el contexto ksu. Son solo depuracion, las eliminamos.
+          before=$(grep -cE 'pr_info\("selinux_hide: (setprocattr|inode_setxattr|selinux_transaction_write): destroy:' "$HIDE" || true)
+          perl -ni -e 'print unless /pr_info\("selinux_hide: (?:setprocattr|inode_setxattr|selinux_transaction_write): destroy:/' "$HIDE"
+          # Bucle de audit (16x) que tambien corre solo en destroy: latencia + fuga al audit log.
+          perl -0pi -e 's{^[ \t]*//[^\n]*ratelimit.*?\n#endif\n}{}sm' "$HIDE"
+          echo "selinux_hide: trazas destroy eliminadas (antes=$before)"
+          if grep -nE 'pr_info\("selinux_hide: .*destroy:' "$HIDE"; then
+            echo "::error::quedaron trazas destroy en $HIDE"; exit 1
+          fi
+          if grep -n 'AUDIT_SELINUX_ERR' "$HIDE"; then
+            echo "::error::no se elimino el bucle de audit en $HIDE"; exit 1
+          fi
+
       - name: Compatibilidad SELinux / SUSFS en 5.4
         working-directory: kernel
         run: |
@@ -665,7 +688,7 @@ jobs:
           # hooks.c y selinuxfs.c vuelven al original: consultan la política limpia, no la real
           git checkout -q HEAD -- security/selinux/hooks.c security/selinux/selinuxfs.c
           python3 - <<'CLEAN_EOF'
-          import sys, re
+          import sys
           def rd(p): return open(p, encoding='utf-8', errors='surrogateescape').read()
           def wr(p, s): open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
           HELPER = '''static inline struct selinux_state *ksu_fake_state(void)
@@ -681,87 +704,8 @@ jobs:
               s = s.replace('&fake_state', 'ksu_fake_state()')
               if s.count('extern struct selinux_state fake_state;') != 1: sys.exit(f'::error::{path}: no encuentro la declaración de fake_state')
               wr(path, s.replace('extern struct selinux_state fake_state;', decl + '\n\n' + HELPER, 1))
-          # 2) copia limpia de la política, en el driver
-          SNAP = r'''
-          /* Copia de la política ANTES de las reglas de KSU: SELinux Hide responde con ella. */
-          #include <linux/slab.h>
-          #include <linux/vmalloc.h>
-          #include <security.h>
-          #include "ss/services.h"
-          #include "ss/policydb.h"
-          #include "ss/sidtab.h"
-
-          extern struct selinux_state fake_state;
-          static struct selinux_ss ksu_clean_ss;
-
-          void ksu_snapshot_clean_policy(void)
-          {
-          	struct policy_file fp;
-          	struct policydb *db;
-          	struct sidtab *sidtab;
-          	size_t len;
-          	void *data;
-          	int rc;
-
-          	if (fake_state.ss || !selinux_state.initialized)
-          		return;
-
-          	db = &selinux_state.ss->policydb;
-          	len = db->len + (size_t)db->p_types.nprim * (sizeof(u32) + sizeof(u64));
-          	data = vmalloc(len);
-          	sidtab = kzalloc(sizeof(*sidtab), GFP_KERNEL);
-          	if (!data || !sidtab) {
-          		rc = -ENOMEM;
-          		goto out;
-          	}
-
-          	fp.data = data;
-          	fp.len = len;
-          	read_lock(&selinux_state.ss->policy_rwlock);
-          	rc = policydb_write(db, &fp);
-          	read_unlock(&selinux_state.ss->policy_rwlock);
-          	if (rc)
-          		goto out;
-
-          	fp.len = len - fp.len;
-          	fp.data = data;
-          	rc = policydb_read(&ksu_clean_ss.policydb, &fp);
-          	if (rc)
-          		goto out;
-          	rc = sidtab_init(sidtab);
-          	if (!rc)
-          		rc = policydb_load_isids(&ksu_clean_ss.policydb, sidtab);
-          	if (rc)
-          		goto out;
-
-          	ksu_clean_ss.sidtab = sidtab;
-          	sidtab = NULL;
-          	rwlock_init(&ksu_clean_ss.policy_rwlock);
-          	fake_state.initialized = true;
-          	smp_store_release(&fake_state.ss, &ksu_clean_ss);
-          out:
-          	kfree(sidtab);
-          	vfree(data);
-          	pr_info("selinux_hide: copia limpia de la politica: %d\n", rc);
-          }
-          '''
-          hide = 'drivers/kernelsu/feature/selinux_hide.c'
-          if 'ksu_snapshot_clean_policy' not in rd(hide): wr(hide, rd(hide) + SNAP)
-          rules = 'drivers/kernelsu/selinux/rules.c'
-          s = rd(rules)
-          s, n = re.subn(r'(?m)^void apply_kernelsu_rules\(\)\n\{\n\tstruct policydb \*db;\n',
-              'extern void ksu_snapshot_clean_policy(void);\n\nvoid apply_kernelsu_rules()\n{\n\tstruct policydb *db;\n\n\tksu_snapshot_clean_policy();\n', s, 1)
-          if n != 1: sys.exit('::error::no encuentro apply_kernelsu_rules en rules.c')
-          wr(rules, s)
-          print('[ok] copia limpia de SELinux aplicada')
+          print('[ok] ksu_fake_state aplicado; snapshot de politica retirado')
           CLEAN_EOF
-
-          sed -i '/^\tif (likely(current_uid().val < 10000 || !ksu_selinux_hide_running))/i\
-          \tpr_info("ksu_diag: write_access uid=%d hide_running=%d fake_state.ss=%px\\n", current_uid().val, ksu_selinux_hide_running, fake_state.ss);' \
-            security/selinux/selinuxfs.c
-          sed -i '/length = security_context_str_to_sid(ksu_fake_state(), scon, &ssid, GFP_KERNEL);/i\
-          \tpr_info("ksu_diag: scon=%s against %s\\n", scon, fake_state.ss ? "fake" : "real");' \
-            security/selinux/selinuxfs.c
 
       - name: Integrate NoMount (setup.sh de maxsteeel)
         id: nomount
