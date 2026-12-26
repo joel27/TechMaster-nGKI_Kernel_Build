@@ -658,91 +658,103 @@ jobs:
           patch_file('security/selinux/selinuxfs.c', define_global=False)
           FAKE_STATE_EOF
 
-      - name: 🛡️ Mitigar fugas SELinux (timing setprocattr + DirtySepolicy access)
-        id: selinux_leaks
+      - name: 🧼 SELinux Hide con política limpia
         working-directory: kernel
         run: |
           set -euo pipefail
-          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Mitigar fugas SELinux" "timing + DirtySepolicy" >> "$STEPS_LOG"
-          python3 - <<'LEAKS_EOF'
-          import sys
+          # hooks.c y selinuxfs.c vuelven al original: consultan la política limpia, no la real
+          git checkout -q HEAD -- security/selinux/hooks.c security/selinux/selinuxfs.c
+          python3 - <<'CLEAN_EOF'
+          import sys, re
+          def rd(p): return open(p, encoding='utf-8', errors='surrogateescape').read()
+          def wr(p, s): open(p, 'w', encoding='utf-8', errors='surrogateescape').write(s)
+          HELPER = '''static inline struct selinux_state *ksu_fake_state(void)
+          {
+          \treturn fake_state.ss ? &fake_state : &selinux_state;
+          }
+          '''
+          # 1) hooks.c define fake_state; selinuxfs.c lo declara. Ambos consultan la copia limpia.
+          for path, decl in (('security/selinux/hooks.c', 'struct selinux_state fake_state;'),
+                             ('security/selinux/selinuxfs.c', 'extern struct selinux_state fake_state;')):
+              s = rd(path)
+              if 'ksu_fake_state(void)' in s: sys.exit(f'::error::{path} ya tiene ksu_fake_state (ejecuta git checkout antes)')
+              s = s.replace('&fake_state', 'ksu_fake_state()')
+              if s.count('extern struct selinux_state fake_state;') != 1: sys.exit(f'::error::{path}: no encuentro la declaración de fake_state')
+              wr(path, s.replace('extern struct selinux_state fake_state;', decl + '\n\n' + HELPER, 1))
+          # 2) copia limpia de la política, en el driver
+          SNAP = r'''
+          /* Copia de la política ANTES de las reglas de KSU: SELinux Hide responde con ella. */
+          #include <linux/slab.h>
+          #include <linux/vmalloc.h>
+          #include <security.h>
+          #include "ss/services.h"
+          #include "ss/policydb.h"
+          #include "ss/sidtab.h"
 
-          # --- Fix 1: timing side-channel en my_setprocattr (hooks.c) ---
-          # Un escritor de contexto invalido (no comienza con '\n') hace el parseo extra
-          # via susfs_security_context_to_sid(); uno que empieza con '\n', del mismo
-          # tamano, no lo hace y retorna antes. Esa diferencia de trabajo es la que mide
-          # un detector por tiempos (ver KernelSU PR #3938, "Mitigate selinux_hide
-          # timing side-channel exposure"). El arreglo iguala el trabajo en ambos casos
-          # sin cambiar la decision final (siempre termina llamando a
-          # selinux_setprocattr).
-          HOOKS = 'security/selinux/hooks.c'
-          s = open(HOOKS, encoding='utf-8', errors='surrogateescape').read()
+          extern struct selinux_state fake_state;
+          static struct selinux_ss ksu_clean_ss;
 
-          OLD1 = """\tif (size && str[0] && str[0] != '\\n') {
-          \t\tif (str[size-1] == '\\n') {
-          \t\t\tstr[size-1] = 0;
-          \t\t\tsize--;
-          \t\t}
+          void ksu_snapshot_clean_policy(void)
+          {
+          	struct policy_file fp;
+          	struct policydb *db;
+          	struct sidtab *sidtab;
+          	size_t len;
+          	void *data;
+          	int rc;
 
-          \t\terror = susfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);
-          \t\tif (error)
-          \t\t\treturn error;
-          \t}"""
-          NEW1 = """\tif (size && str[0]) {
-          \t\tif (str[size-1] == '\\n') {
-          \t\t\tstr[size-1] = 0;
-          \t\t\tsize--;
-          \t\t}
+          	if (fake_state.ss || !selinux_state.initialized)
+          		return;
 
-          \t\tif (size)
-          \t\t\tsusfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);
-          \t}"""
-          ALREADY1 = "if (size)\n\t\t\tsusfs_security_context_to_sid(value, size, &sid, GFP_KERNEL);" in s
+          	db = &selinux_state.ss->policydb;
+          	len = db->len + (size_t)db->p_types.nprim * (sizeof(u32) + sizeof(u64));
+          	data = vmalloc(len);
+          	sidtab = kzalloc(sizeof(*sidtab), GFP_KERNEL);
+          	if (!data || !sidtab) {
+          		rc = -ENOMEM;
+          		goto out;
+          	}
 
-          if ALREADY1:
-              print('[skip] fix #1 (timing setprocattr): ya aplicado en', HOOKS)
-          elif s.count(OLD1) == 1:
-              open(HOOKS, 'w', encoding='utf-8', errors='surrogateescape').write(s.replace(OLD1, NEW1, 1))
-              print('[ok] fix #1 (timing setprocattr) aplicado en', HOOKS)
-          else:
-              n = s.count(OLD1)
-              print(f'::error::fix #1: el bloque esperado aparece {n} veces en {HOOKS} (se esperaba 1).')
-              print('--- contexto alrededor de "my_setprocattr" para diagnostico ---')
-              i = s.find('my_setprocattr')
-              print(s[max(0, i - 50):i + 900] if i != -1 else '(no se encontro "my_setprocattr" en el archivo)')
-              sys.exit(1)
+          	fp.data = data;
+          	fp.len = len;
+          	read_lock(&selinux_state.ss->policy_rwlock);
+          	rc = policydb_write(db, &fp);
+          	read_unlock(&selinux_state.ss->policy_rwlock);
+          	if (rc)
+          		goto out;
 
-          # --- Fix 2: DirtySepolicy via /sys/fs/selinux/access (my_write_access) ---
-          # Para apps (uid>=10000) con hide activo, esta funcion responde la consulta
-          # "access" contra ksu_fake_state() (la politica con las reglas extra de KSU),
-          # en vez de la politica real. Eso es justo lo que Duck Detector / kknd leen
-          # del nodo "access" para detectar una politica "sucia". El arreglo hace que
-          # esta ruta responda siempre con la decision real, para toda uid.
-          SELFS = 'security/selinux/selinuxfs.c'
-          s2 = open(SELFS, encoding='utf-8', errors='surrogateescape').read()
+          	fp.len = len - fp.len;
+          	fp.data = data;
+          	rc = policydb_read(&ksu_clean_ss.policydb, &fp);
+          	if (rc)
+          		goto out;
+          	rc = sidtab_init(sidtab);
+          	if (!rc)
+          		rc = policydb_load_isids(&ksu_clean_ss.policydb, sidtab);
+          	if (rc)
+          		goto out;
 
-          OLD2 = """\t// apply to all app uids
-          \tif (likely(current_uid().val < 10000 || !ksu_selinux_hide_running))
-          \t\treturn sel_write_access(file, buf, size);"""
-          NEW2 = """\t// SELinux hide: responder siempre con la decision real de la politica
-          \t// en /sys/fs/selinux/access, para toda uid. Evita que Duck Detector/kknd
-          \t// (DirtySepolicy) vean aqui las reglas extra que KSU registra via
-          \t// ksu_fake_state().
-          \treturn sel_write_access(file, buf, size);"""
-
-          if "// SELinux hide: responder siempre con la decision real" in s2:
-              print('[skip] fix #2 (DirtySepolicy access) ya aplicado en', SELFS)
-          elif s2.count(OLD2) == 1:
-              open(SELFS, 'w', encoding='utf-8', errors='surrogateescape').write(s2.replace(OLD2, NEW2, 1))
-              print('[ok] fix #2 (DirtySepolicy access) aplicado en', SELFS)
-          else:
-              n = s2.count(OLD2)
-              print(f'::error::fix #2: el bloque esperado aparece {n} veces en {SELFS} (se esperaba 1).')
-              print('--- contexto alrededor de "my_write_access" para diagnostico ---')
-              i = s2.find('my_write_access')
-              print(s2[max(0, i - 50):i + 700] if i != -1 else '(no se encontro "my_write_access" en el archivo)')
-              sys.exit(1)
-          LEAKS_EOF
+          	ksu_clean_ss.sidtab = sidtab;
+          	sidtab = NULL;
+          	rwlock_init(&ksu_clean_ss.policy_rwlock);
+          	fake_state.initialized = true;
+          	smp_store_release(&fake_state.ss, &ksu_clean_ss);
+          out:
+          	kfree(sidtab);
+          	vfree(data);
+          	pr_info("selinux_hide: copia limpia de la politica: %d\n", rc);
+          }
+          '''
+          hide = 'drivers/kernelsu/feature/selinux_hide.c'
+          if 'ksu_snapshot_clean_policy' not in rd(hide): wr(hide, rd(hide) + SNAP)
+          rules = 'drivers/kernelsu/selinux/rules.c'
+          s = rd(rules)
+          s, n = re.subn(r'(?m)^void apply_kernelsu_rules\(\)\n\{\n\tstruct policydb \*db;\n',
+              'extern void ksu_snapshot_clean_policy(void);\n\nvoid apply_kernelsu_rules()\n{\n\tstruct policydb *db;\n\n\tksu_snapshot_clean_policy();\n', s, 1)
+          if n != 1: sys.exit('::error::no encuentro apply_kernelsu_rules en rules.c')
+          wr(rules, s)
+          print('[ok] copia limpia de SELinux aplicada')
+          CLEAN_EOF
 
       - name: Integrate NoMount (setup.sh de maxsteeel)
         id: nomount
