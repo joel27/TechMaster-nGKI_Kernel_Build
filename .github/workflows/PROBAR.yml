@@ -756,6 +756,13 @@ jobs:
           print('[ok] copia limpia de SELinux aplicada')
           CLEAN_EOF
 
+          sed -i '/^\tif (likely(current_uid().val < 10000 || !ksu_selinux_hide_running))/i\
+          \tpr_info("ksu_diag: write_access uid=%d hide_running=%d fake_state.ss=%px\\n", current_uid().val, ksu_selinux_hide_running, fake_state.ss);' \
+            security/selinux/selinuxfs.c
+          sed -i '/length = security_context_str_to_sid(ksu_fake_state(), scon, &ssid, GFP_KERNEL);/i\
+          \tpr_info("ksu_diag: scon=%s against %s\\n", scon, fake_state.ss ? "fake" : "real");' \
+            security/selinux/selinuxfs.c
+
       - name: Integrate NoMount (setup.sh de maxsteeel)
         id: nomount
         if: inputs.nomount_enable == 'true'
