@@ -1,5 +1,6 @@
 name: Build Kernel with SukiSU Nova
-true:
+
+on:
   workflow_dispatch:
     inputs:
       boot_opt:
