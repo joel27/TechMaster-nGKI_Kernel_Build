@@ -1517,7 +1517,11 @@ jobs:
             ).replace('@@UIDS@@', uids)
             fn_gp = 'SYSCALL_DEFINE2(getpriority, int, which, int, who)\n'
             sys_c = sys_c.replace(fn_gp, h_uid + fn_gp, 1)
-            sys_c = sys_c.replace('\tcase PRIO_USER:\n', '\tcase PRIO_USER:\n\t\tif (slim46_uid_masked(who)) { retval = -ESRCH; goto out_unlock; }\n', 1)
+            idx = sys_c.find(fn_gp)
+            win = sys_c[idx:idx+3000]
+            rvar = 'retval' if 'retval' in win else 'error'
+            body = f'\tcase PRIO_USER:\n\t\tif (slim46_uid_masked(who)) {{ {rvar} = -ESRCH; goto out_unlock; }}\n'
+            sys_c = sys_c[:idx] + sys_c[idx:].replace('\tcase PRIO_USER:\n', body, 1)
             open('kernel/sys.c', 'w', encoding='utf-8', errors='surrogateescape').write(sys_c)
 
         sctl = open('kernel/sysctl.c', encoding='utf-8', errors='surrogateescape').read()
