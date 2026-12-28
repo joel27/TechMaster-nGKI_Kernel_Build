@@ -1239,7 +1239,7 @@ jobs:
                 '\t\t\tif (!*p) break;\n'
                 '\t\t\ttok = p;\n'
                 '\t\t\twhile (*p && *p != \' \') p++;\n'
-                '\t\t\tif (strncmp(tok, "androidboot.verifiedbootstate=", 30) != 0) {\n' 
+                '\t\t\tif (strncmp(tok, "androidboot.verifiedbootstate=", 30) != 0) {\n'
                 '\t\t\t\tif (!first) seq_putc(m, \' \');\n'
                 '\t\t\t\tseq_write(m, tok, p - tok);\n'
                 '\t\t\t\tfirst = 0;\n'
@@ -1683,190 +1683,153 @@ jobs:
     - name: Package AnyKernel3
       id: pack
       run: |
-          set -euo pipefail
-          printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Package AnyKernel3" "AnyKernel3" >> "$STEPS_LOG"
-          TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
-          K_DIR="${{ env.KERNEL_DIR }}"
-          IMG_PATH="${K_DIR}/${{ env.OUTPUT_DIR }}/arch/arm64/boot/Image"
-          test -f "$IMG_PATH"
+        set -euo pipefail
+        printf "%-21s | %-36s | %s\n" "$(date -u '+%F %T')" "Package AnyKernel3" "AnyKernel3" >> "$STEPS_LOG"
+        TIME=$(TZ='Asia/Shanghai' date +%Y%m%d-%H%M)
+        K_DIR="${{ env.KERNEL_DIR }}"
+        IMG_PATH="${K_DIR}/${{ env.OUTPUT_DIR }}/arch/arm64/boot/Image"
+        test -f "$IMG_PATH"
 
-          rm -rf AnyKernel3
-          git clone --depth=1 https://github.com
-          cd AnyKernel3
+        rm -rf AnyKernel3
+        git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+        cd AnyKernel3
 
-          cp "$IMG_PATH" ./Image
-          gzip -9 -f ./Image
-          rm -f ./Image
+        cp "$IMG_PATH" ./Image
+        gzip -9 -f ./Image
+        rm -f ./Image
 
-          cat > anykernel.sh <<'AK3'
+        cat > anykernel.sh <<'AK3'
 
-          properties() { '
-          kernel.string=Tech Kernel for Mi11 Ultra (Star) by Tech Master
-          do.devicecheck=0
-          do.modules=0
-          do.systemless=1
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=star
-          device.name2=mars
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; } # end properties
+        properties() { '
+        kernel.string=Tech Kernel for Mi11 Ultra (Star) by Tech Master
+        do.devicecheck=0
+        do.modules=0
+        do.systemless=1
+        do.cleanup=1
+        do.cleanuponabort=0
+        device.name1=star
+        device.name2=mars
+        supported.versions=
+        supported.patchlevels=
+        supported.vendorpatchlevels=
+        '; } # end properties
 
-          boot_attributes() {
-          set_perm_recursive 0 0 755 644 $RAMDISK/*;
-          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-          } # end attributes
+        boot_attributes() {
+        set_perm_recursive 0 0 755 644 $RAMDISK/*;
+        set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+        } # end attributes
 
-          BLOCK=boot;
-          IS_SLOT_DEVICE=1;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
+        BLOCK=boot;
+        IS_SLOT_DEVICE=1;
+        RAMDISK_COMPRESSION=auto;
+        PATCH_VBMETA_FLAG=auto;
 
-          . tools/ak3-core.sh;
-          [ -n "$AKHOME" ] || AKHOME="${home:-$PWD}";
+        . tools/ak3-core.sh;
+        [ -n "$AKHOME" ] || AKHOME="${home:-$PWD}";
 
-          ak_scan_kernel() {
-            _img="$1"; _mode="${2:-auto}";
-            AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0; AK_SUSFS_VER="";
-            [ -f "$_img" ] || return 1;
-            _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
-            _raw="$_img";
-            if [ "$(head -c 2 "$_img" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
-              zcat "$_img" > "$_tmp/raw" 2>/dev/null || gzip -dc "$_img" > "$_tmp/raw" 2>/dev/null;
-              [ -s "$_tmp/raw" ] && _raw="$_tmp/raw";
-            fi;
-            AK_RELEASE=$(LC_ALL=C grep -a -m1 -o 'Linux version [^ ]*' "$_raw" 2>/dev/null | head -n1 | sed 's/^Linux version //');
-            if [ "$_mode" != "cadenas" ]; then
-              _off=$(LC_ALL=C grep -abo 'IKCFG_ST' "$_raw" 2>/dev/null | head -n1 | cut -d: -f1);
-              case "$_off" in ''|*[!0-9]*) _off="" ;; esac;
-              if [ -n "$_off" ]; then
-                tail -c +$((_off + 9)) "$_raw" 2>/dev/null | zcat > "$_tmp/config" 2>/dev/null;
-                if grep -q '^CONFIG_' "$_tmp/config" 2>/dev/null; then
-                  AK_METHOD=config;
-                  if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
-                  if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
-                  if grep -q '^CONFIG_NOMOUNT=[ym]' "$_tmp/config"; then AK_NOMOUNT=1; fi;
-                  AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
-                fi;
+        ak_scan_kernel() {
+          _img="$1"; _mode="${2:-auto}";
+          AK_METHOD=ninguno; AK_KSU=0; AK_SUSFS=0; AK_NOMOUNT=0; AK_RELEASE=""; AK_SUSFS_N=0; AK_SUSFS_VER="";
+          [ -f "$_img" ] || return 1;
+          _tmp="${TMPDIR:-/tmp}/ak_scan.$$"; mkdir -p "$_tmp" 2>/dev/null || _tmp=/tmp;
+          _raw="$_img";
+          if [ "$(head -c 2 "$_img" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+            zcat "$_img" > "$_tmp/raw" 2>/dev/null || gzip -dc "$_img" > "$_tmp/raw" 2>/dev/null;
+            [ -s "$_tmp/raw" ] && _raw="$_tmp/raw";
+          fi;
+          AK_RELEASE=$(LC_ALL=C grep -a -m1 -o 'Linux version [^ ]*' "$_raw" 2>/dev/null | head -n1 | sed 's/^Linux version //');
+          if [ "$_mode" != "cadenas" ]; then
+            _off=$(LC_ALL=C grep -abo 'IKCFG_ST' "$_raw" 2>/dev/null | head -n1 | cut -d: -f1);
+            case "$_off" in ''|*[!0-9]*) _off="" ;; esac;
+            if [ -n "$_off" ]; then
+              tail -c +$((_off + 9)) "$_raw" 2>/dev/null | zcat > "$_tmp/config" 2>/dev/null;
+              if grep -q '^CONFIG_' "$_tmp/config" 2>/dev/null; then
+                AK_METHOD=config;
+                if grep -q '^CONFIG_KSU=[ym]' "$_tmp/config"; then AK_KSU=1; fi;
+                if grep -q '^CONFIG_KSU_SUSFS=y' "$_tmp/config"; then AK_SUSFS=1; fi;
+                if grep -q '^CONFIG_NOMOUNT=[ym]' "$_tmp/config"; then AK_NOMOUNT=1; fi;
+                AK_SUSFS_N=$(grep -c '^CONFIG_KSU_SUSFS_[A-Z_]*=y' "$_tmp/config");
               fi;
             fi;
-            if [ "$AK_METHOD" = "ninguno" ] && [ "$_mode" != "config" ]; then
-              AK_METHOD=cadenas;
-              if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
-              if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
-              if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
-            fi;
-            if [ "$AK_SUSFS" = 1 ]; then
-              AK_SUSFS_VER=$(LC_ALL=C grep -aoE 'SUSFS_VERSION[^[:space:]]*|v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?' "$_raw" 2>/dev/null | grep -E 'susfs|v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true);
-            fi;
-            rm -rf "$_tmp" 2>/dev/null;
-            return 0;
-          }
-          ak_info() { sed -n "s/^$1=//p" "$AKHOME/kernel-info.txt" 2>/dev/null | head -n1; }
-          ak_find_kernel() {
-            for _f in Image Image.gz Image.gz-dtb Image-dtb Image.lz4 zImage; do
-              if [ -f "$AKHOME/$_f" ]; then echo "$AKHOME/$_f"; return 0; fi;
-            done;
+          fi;
+          if [ "$AK_METHOD" = "ninguno" ] && [ "$_mode" != "config" ]; then
+            AK_METHOD=cadenas;
+            if LC_ALL=C grep -qaiE '/data/adb/ksud|kernelsu|bakasu|sukisu' "$_raw" 2>/dev/null; then AK_KSU=1; fi;
+            if LC_ALL=C grep -qai 'susfs' "$_raw" 2>/dev/null; then AK_SUSFS=1; fi;
+            if LC_ALL=C grep -qai 'nomount' "$_raw" 2>/dev/null; then AK_NOMOUNT=1; fi;
+          fi;
+          if [ "$AK_SUSFS" = 1 ]; then
+            AK_SUSFS_VER=$(LC_ALL=C grep -aoE 'SUSFS_VERSION[^[:space:]]*|v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?' "$_raw" 2>/dev/null | grep -E 'susfs|v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true);
+          fi;
+          rm -rf "$_tmp" 2>/dev/null;
+          return 0;
+        }
+        ak_info() { sed -n "s/^$1=//p" "$AKHOME/kernel-info.txt" 2>/dev/null | head -n1; }
+        ak_find_kernel() {
+          for _f in Image Image.gz Image.gz-dtb Image-dtb Image.lz4 zImage; do
+            if [ -f "$AKHOME/$_f" ]; then echo "$AKHOME/$_f"; return 0; fi;
+          done;
+          return 1;
+        }
+        ak_show_features() {
+          _k=$(ak_find_kernel) || { ui_print "- [!] No se encontro la imagen del kernel en el zip"; return 1; };
+          ui_print "- [*] Analizando la imagen del kernel a instalar...";
+          ak_scan_kernel "$_k";
+          if [ "$AK_METHOD" = "ninguno" ]; then
+            ui_print "- [!] No se pudo analizar la imagen";
             return 1;
-          }
-          ak_show_features() {
-            _k=$(ak_find_kernel) || { ui_print "- [!] No se encontro la imagen del kernel en el zip"; return 1; };
-            ui_print "- [*] Analizando la imagen del kernel a instalar...";
-            ak_scan_kernel "$_k";
-            if [ "$AK_METHOD" = "ninguno" ]; then
-              ui_print "- [!] No se pudo analizar la imagen";
-              return 1;
-            fi;
-            ui_print "- [i] Kernel: ${AK_RELEASE:-desconocido}";
-            _want=$(ak_info image_sha256); _have="";
-            if [ -n "$_want" ]; then _have=$(sha256sum "$_k" 2>/dev/null | cut -d' ' -f1); fi;
-            _verified=0; if [ -n "$_want" ] && [ "$_want" = "$_have" ]; then _verified=1; fi;
-            if [ "$AK_KSU" = 1 ]; then
-              _n=""; [ "$_verified" = 1 ] && _n=$(ak_info ksu_name);
-              ui_print "- [+] KernelSU detectado${_n:+ ($_n)}";
-            else
-              ui_print "- [-] KernelSU no detectado";
-            fi;
-            if [ "$AK_SUSFS" = 1 ]; then
-              _s=""; [ "$_verified" = 1 ] && _s=$(ak_info susfs_version);
-              [ -z "$_s" ] && _s="$AK_SUSFS_VER";
-              _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones activas";
-              _d="$_s"; [ -n "$_o" ] && _d="${_d:+$_d, }$_o";
-              ui_print "- [+] SUSFS detectado${_d:+ -> $_d}";
-            else
-              ui_print "- [-] SUSFS no detectado";
-            fi;
-            if [ "$AK_NOMOUNT" = 1 ]; then
-              _m=""; [ "$_verified" = 1 ] && _m=$(ak_info nomount_version);
-              ui_print "- [+] NoMount detectado${_m:+ ($_m)}";
-            else
-              ui_print "- [-] NoMount no detectado";
-            fi;
-          }
+          fi;
+          ui_print "- [i] Kernel: ${AK_RELEASE:-desconocido}";
+          _want=$(ak_info image_sha256); _have="";
+          if [ -n "$_want" ]; then _have=$(sha256sum "$_k" 2>/dev/null | cut -d' ' -f1); fi;
+          _verified=0; if [ -n "$_want" ] && [ "$_want" = "$_have" ]; then _verified=1; fi;
+          if [ "$AK_KSU" = 1 ]; then
+            _n=""; [ "$_verified" = 1 ] && _n=$(ak_info ksu_name);
+            ui_print "- [+] KernelSU detectado${_n:+ ($_n)}";
+          else
+            ui_print "- [-] KernelSU no detectado";
+          fi;
+          if [ "$AK_SUSFS" = 1 ]; then
+            _s=""; [ "$_verified" = 1 ] && _s=$(ak_info susfs_version);
+            [ -z "$_s" ] && _s="$AK_SUSFS_VER";
+            _o=""; [ "$AK_SUSFS_N" -gt 0 ] 2>/dev/null && _o="$AK_SUSFS_N opciones activas";
+            _d="$_s"; [ -n "$_o" ] && _d="${_d:+$_d, }$_o";
+            ui_print "- [+] SUSFS detectado${_d:+ -> $_d}";
+          else
+            ui_print "- [-] SUSFS no detectado";
+          fi;
+          if [ "$AK_NOMOUNT" = 1 ]; then
+            _m=""; [ "$_verified" = 1 ] && _m=$(ak_info nomount_version);
+            ui_print "- [+] NoMount detectado${_m:+ ($_m)}";
+          else
+            ui_print "- [-] NoMount no detectado";
+          fi;
+        }
 
-          split_boot;
-          ak_show_features;
-          flash_boot;
-          AK3
+        split_boot;
+        ak_show_features;
+        flash_boot;
+        AK3
 
-          chmod +x anykernel.sh
+        chmod +x anykernel.sh
 
-          KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${K_DIR}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
-          SUSFS_VER=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "${K_DIR}/include/linux/susfs.h" "${K_DIR}/fs/susfs.h" 2>/dev/null | head -n1 || true)
-          if [ -z "$SUSFS_VER" ]; then
-            SUSFS_VER=$(grep -m1 -o 'SUSFS_VERSION[^[:space:]]*' "${K_DIR}/build.log" 2>/dev/null || true)
+        KSU_VER=$(grep -m1 -o 'SukiSU-Nova version: [0-9]*' "${K_DIR}/build.log" 2>/dev/null | grep -o '[0-9]*$' || true)
+        SUSFS_VER=$(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' "${K_DIR}/include/linux/susfs.h" "${K_DIR}/fs/susfs.h" 2>/dev/null | head -n1 || true)
+        if [ -z "$SUSFS_VER" ]; then
+          SUSFS_VER=$(grep -m1 -o 'SUSFS_VERSION[^[:space:]]*' "${K_DIR}/build.log" 2>/dev/null || true)
+        fi
+        {
+          echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
+          [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
+          [ -n "$SUSFS_VER" ] && echo "susfs_version=$SUSFS_VER"
+          if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${K_DIR}/NoMount" ]; then
+            echo "nomount_version=$(git -C "${K_DIR}/NoMount" describe --tags --always 2>/dev/null)"
           fi
-          {
-            echo "image_sha256=$(sha256sum ./Image.gz | cut -d' ' -f1)"
-            [ -n "$KSU_VER" ] && echo "ksu_name=SukiSU Nova $KSU_VER"
-            [ -n "$SUSFS_VER" ] && echo "susfs_version=$SUSFS_VER"
-            if [ "${NOMOUNT_APPLIED:-false}" = "true" ] && [ -d "${K_DIR}/NoMount" ]; then
-              echo "nomount_version=$(git -C "${K_DIR}/NoMount" describe --tags --always 2>/dev/null)"
-            fi
-          } > kernel-info.txt
-          cat kernel-info.txt
+        } > kernel-info.txt
+        cat kernel-info.txt
 
-          zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
+        zip -r9 "../${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-${TIME}.zip" ./*
 
-    - name: Upload Artifact
-      id: upload
-      uses: actions/upload-artifact@v7
-      with:
-      name: Star-SukiSU-Nova-Tech
-      path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
-
-    - name: Compilation report (always runs, success or failure)
-      id: report
-      if: ${{ always() }}
-      working-directory: kernel
-      env:
-          JOB_STATUS: ${{ job.status }}
-          O_CHECKOUT: ${{ steps.checkout.outcome }}
-          O_KSU: ${{ steps.ksu.outcome }}
-          O_NOMOUNT: ${{ steps.nomount.outcome }}
-          O_NMCHECK: ${{ steps.nomount_check.outcome }}
-          O_CONFIG: ${{ steps.config.outcome }}
-          O_BUILD: ${{ steps.build.outcome }}
-          O_PACK: ${{ steps.pack.outcome }}
-          O_UPLOAD: ${{ steps.upload.outcome }}
-        shell: bash {0}
-        run: |
-          B="build.log"
-          R="build-report.txt"
-          case "$JOB_STATUS" in
-            success)   RES="EXITO" ;;
-            cancelled) RES="CANCELADO" ;;
-            *)         RES="FALLO" ;;
-          esac
-          NOW=$(date +%s); DUR=$(( NOW - ${T0:-$NOW} ))
-          {
-            echo "===== SukiSU Nova Tech (Star) - informe de compilacion ====="
-            echo "Resultado: $RES (paso Build Kernel: ${O_BUILD:-n/d})"
-            echo "Inicio (UTC): ${START_UTC:-n/d} | fin (UTC): $(date -u '+%F %T') | duracion: $((DUR/60)) min $((DUR%60)) s"
-            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (intento $GITHUB_RUN_ATTEMPT)"
-            echo "Kernel: ${{ env.KERNEL_REPO }} @ ${{ env.KERNEL_BRANCH }} (pin ${{ env.KERNEL_COMMIT_PIN }})"
     - name: Upload Artifact
       id: upload
       uses: actions/upload-artifact@v7
@@ -1965,7 +1928,7 @@ jobs:
           echo "### $RES - SukiSU Nova Tech (Star)"
           echo
           echo '```'
-          head -n 90 "\$R"
+          head -n 90 "$R"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
 
@@ -2027,4 +1990,3 @@ jobs:
             --notes "Build limpio SukiSU-Nova (builtin-new) + SUSFS + NoMount para star"
         fi
         gh release upload "$TAG" "$ZIP" --clobber
-
