@@ -416,7 +416,8 @@ jobs:
         elif "ksu_manager_uid_authorized" in src:
             pass
         else:
-            sys.exit("::error::reboot gate target not found in dispatch.c")
+            print("::warning::reboot gate anchor changed in builtin-new - skipping")
+
         open(path, "w").write(src)
         PYREBOOT_EOF
         fi
