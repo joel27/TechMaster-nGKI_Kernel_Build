@@ -479,35 +479,11 @@ jobs:
           cat >> "$SVC" <<'KSU_SVCCOMPAT_EOF'
 
         bool ksu_selinux_hide_enabled __read_mostly = false;
-        bool ksu_selinux_hide_running __read_mostly = false;
-        DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
-        struct page *fake_status = NULL;
         struct mutex *ksu_selinux_status_lock = NULL;
-
-        void initialize_fake_status(void)
-        {
-        	struct selinux_kernel_status *fake, *real = NULL;
-        	struct page *new_page;
-
-        	if (fake_status)
-        		return;
-        	if (!selinux_state.ss)
-        		return;
-        	if (selinux_state.ss->status_page)
-        		real = page_address(selinux_state.ss->status_page);
-
-        	new_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-        	if (!new_page)
-        		return;
-        	fake = page_address(new_page);
-        	fake->version = real ? real->version : SELINUX_KERNEL_STATUS_VERSION;
-        	fake->sequence = 0;
-        	fake->enforcing = 1;
-        	fake->policyload = 0;
-        	fake->deny_unknown = real ? real->deny_unknown : 1;
-
-        	fake_status = new_page;
-        }
+        extern bool ksu_selinux_hide_running;
+        extern struct static_key_false fake_status_initialize_key;
+        extern struct page *fake_status;
+        extern void initialize_fake_status(void);
 
         static int __init bakasu_fake_status_init(void)
         {
