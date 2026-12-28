@@ -1834,8 +1834,8 @@ jobs:
       id: upload
       uses: actions/upload-artifact@v7
       with:
-          name: Star-SukiSU-Nova-Tech
-          path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
+      name: Star-SukiSU-Nova-Tech
+      path: ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip
 
     - name: Compilation report (always runs, success or failure)
       id: report
@@ -1966,11 +1966,11 @@ jobs:
       if: ${{ always() }}
       uses: actions/upload-artifact@v7
       with:
-          name: star-SukiSU-Nova-Tech-build-log
-          path: |
+      name: star-SukiSU-Nova-Tech-build-log
+      path: |
             ${{ env.LOG_DIR }}
-          retention-days: 14
-          if-no-files-found: warn
+      retention-days: 14
+      if-no-files-found: warn
 
     - name: Optional Release
       if: inputs.publish_release == 'true'
@@ -1978,7 +1978,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: nova_clean_${{ github.run_number }}
-        run: |
+      run: |
           set -euo pipefail
           ZIP=$(ls -1 ${{ env.DEVICE_CODENAME }}-SukiSU-Nova-Tech-*.zip 2>/dev/null | head -1 || true)
           test -n "$ZIP" || { echo "::error::release zip not found"; exit 1; }
